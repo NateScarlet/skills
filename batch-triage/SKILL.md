@@ -9,10 +9,6 @@ Sweep all open issues through triage and grilling in one pass — no domain-sele
 
 Depends on: `/triage`, `/grill-with-docs` skills. This skill only defines the orchestration; the per-issue mechanics are in those skills.
 
-## When to use
-
-The maintainer asks for batch triage: "triage all issues", "sweep the backlog", "process every open issue".
-
 ## How
 
 ### 1. Map
