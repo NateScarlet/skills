@@ -39,6 +39,8 @@ Use the `implement` skill for the prompting structure.
 
 Run the full check command on the entire diff — changes in one issue can break unrelated tests.
 
+Run the `code-review` skill against changes made by this subagent.
+
 If verification fails, stash the subagent's work and re-dispatch with the error output added to the prompt.
 
 ### 5. Commit
