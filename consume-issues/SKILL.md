@@ -41,7 +41,9 @@ Run the full check command on the entire diff — changes in one issue can break
 
 Run the `code-review` skill against changes made by this subagent.
 
-If verification fails, stash the subagent's work and re-dispatch with the error output added to the prompt.
+If verification fails:
+- Prefer fixing the errors and committing them using `git commit --fixup <commit-hash>`.
+- Alternatively, if the current work is too broken or hard to rescue, you may stash the subagent's work (to discard it) and re-dispatch with the error output added to the prompt.
 
 ### 5. Commit
 
