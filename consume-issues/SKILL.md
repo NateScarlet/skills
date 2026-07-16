@@ -51,7 +51,14 @@ Stage all changes and commit. Use conventional commit format with `Closes #N`. S
 
 ### 7. Final pass
 
-After all issues are done, run the full suite once more. Run the `code-review` skill against the initial state (commit before the first issue) to catch cross-cutting errors the per-issue verification missed. Fix findings as a `fix(...)` commit.
+After all issues are done, run the full suite once more. Run the `code-review` skill against the initial state (commit before the first issue) to catch cross-cutting errors the per-issue verification missed.
+
+If the final `code-review` discovers any issues:
+1. Fix the issues.
+2. Commit the fixes using `git commit --fixup <commit-hash>` (targeting the commit where the issue was introduced).
+3. Run `code-review` again.
+4. Repeat this loop until no more issues are found.
+5. Once clean, run `git rebase -i --autosquash <base-commit>` (using the commit before the first issue as base) to clean up and organize the commit history.
 
 ## Pitfalls
 
