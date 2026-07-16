@@ -1,2 +1,2 @@
-pnx skills add -g -y "$PSScriptRoot/.."
+pnpx skills add -g -y "$PSScriptRoot/.."
 exit $LASTEXITCODE
