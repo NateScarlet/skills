@@ -15,22 +15,22 @@ Use this skill when you need to address feedback from a Pull Request review. It 
 To identify all feedback that needs to be addressed, you must look at both **inline review threads** and **global PR comments**:
 
 #### 1. Inline Review Threads
-Run the `thread.py` script (located at `<path_to_skill>/scripts/thread.py`, where `<path_to_skill>` is the absolute path to this skill) to find comments tied to specific lines of code:
+Run the `thread.py` script (located at `./scripts/thread.py`) to find comments tied to specific lines of code:
 
 ```bash
-python <path_to_skill>/scripts/thread.py list
+python ./scripts/thread.py list
 ```
 
 This automatically searches for the PR corresponding to the current branch and lists all unresolved review comments.
 
 *If you want to query a specific PR:*
 ```bash
-python <path_to_skill>/scripts/thread.py list --pr <PR_NUMBER>
+python ./scripts/thread.py list --pr <PR_NUMBER>
 ```
 
 *To output the data in structured JSON format:*
 ```bash
-python <path_to_skill>/scripts/thread.py list --json
+python ./scripts/thread.py list --json
 ```
 
 #### 2. Global PR Description & Comments
@@ -58,14 +58,14 @@ Once you have successfully implemented a fix:
 #### 1. For Inline Review Threads
 - **Resolve the thread** to mark it as resolved on GitHub. You can optionally reply to the thread at the same time using the `-m` (or `--message`) argument (recommended):
   ```bash
-  python <path_to_skill>/scripts/thread.py resolve <thread_id> -m "Addressed in commit xxxxx."
+  python ./scripts/thread.py resolve <thread_id> -m "Addressed in commit xxxxx."
   ```
 - *Alternatively, reply and resolve separately if needed:*
   ```bash
-  python <path_to_skill>/scripts/thread.py reply <thread_id> "Addressed in commit xxxxx."
-  python <path_to_skill>/scripts/thread.py resolve <thread_id>
+  python ./scripts/thread.py reply <thread_id> "Addressed in commit xxxxx."
+  python ./scripts/thread.py resolve <thread_id>
   ```
-  *(If you made a mistake, you can unresolve it via: `python <path_to_skill>/scripts/thread.py unresolve <thread_id>`)*
+  *(If you made a mistake, you can unresolve it via: `python ./scripts/thread.py unresolve <thread_id>`)*
 
 #### 2. For Global PR Comments
 If you addressed feedback from a global timeline comment, post a normal comment reply to notify the author:
