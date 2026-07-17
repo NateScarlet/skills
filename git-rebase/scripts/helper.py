@@ -239,9 +239,9 @@ def cmd_rebase(target_branch, commands=None, todo_file=None):
         if stderr:
             print(stderr, file=sys.stderr)
         print("\nNext steps:")
-        print("1. Run 'python rebase_helper.py resolve' to view conflicts.")
+        print("1. Run 'helper.py resolve' to view conflicts.")
         print("2. Fix the conflicts in your editor.")
-        print("3. Run 'python rebase_helper.py continue' to resume.")
+        print("3. Run 'helper.py continue' to resume.")
         sys.exit(ret_code)
 
 def cmd_resolve():
@@ -252,7 +252,7 @@ def cmd_resolve():
         
     conflicts = get_conflict_files()
     if not conflicts:
-        print("No conflicts detected! You can continue the rebase: python rebase_helper.py continue")
+        print("No conflicts detected! You can continue the rebase: helper.py continue")
         return
         
     print(f"Detected {len(conflicts)} conflict file(s):")
