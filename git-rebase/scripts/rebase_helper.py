@@ -169,20 +169,16 @@ def cmd_rebase(target_branch, commands=None, todo_file=None):
     _, current_branch, _ = run_git(['symbolic-ref', '--short', 'HEAD'])
     current_branch = current_branch.strip()
     
-    # Check relationship
-    code, _, _ = run_git(['merge-base', '--is-ancestor', target_branch, current_branch], check=False)
-    already_up_to_date = (code == 0)
-    
-    if already_up_to_date:
-        print(f"Branch '{current_branch}' is already up-to-date with '{target_branch}'. No rebase needed.")
-        sys.exit(0)
-        
-    # Scan for fixup!/squash! commits
+    # Scan for fixup!/squash! commits and check commits list
     _, merge_base, _ = run_git(['merge-base', target_branch, current_branch])
     merge_base = merge_base.strip()
     
     _, log_stdout, _ = run_git(['log', f"{merge_base}..{current_branch}", '--format=%s'])
     commits = log_stdout.strip().split('\n') if log_stdout.strip() else []
+    
+    if not commits:
+        print(f"No commits to rebase between '{target_branch}' and '{current_branch}'.")
+        sys.exit(0)
     
     has_autosquash = False
     for commit in commits:
