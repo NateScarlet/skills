@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import os
 import subprocess
 import sys
 
@@ -8,12 +9,18 @@ import sys
 
 def run_cmd(args, input_str=None):
     """Run a system command and return stdout. Raises Exception on error."""
+    kwargs = {
+        "input": input_str,
+        "text": True,
+        "encoding": "utf-8",
+        "capture_output": True
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000  # subprocess.CREATE_NO_WINDOW
+
     result = subprocess.run(
         args,
-        input=input_str,
-        text=True,
-        encoding="utf-8",
-        capture_output=True
+        **kwargs
     )
     if result.returncode != 0:
         raise RuntimeError(f"Command {' '.join(args)} failed with exit code {result.returncode}:\n{result.stderr.strip()}")
