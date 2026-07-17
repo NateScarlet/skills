@@ -1,3 +1,9 @@
+# AGENTS.md
+
+## Coding standards
+
+Follow the coding and documentation guidelines specified in `CODING_STANDARDS.md`
+
 ## Agent skills
 
 ### Issue tracker
