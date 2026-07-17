@@ -143,6 +143,18 @@ class TestThreadHelper(unittest.TestCase):
                                             {"id": "comment-2", "body": "Nice change", "author": {"login": "reviewer2"}, "createdAt": "2026-07-17T12:30:00Z"}
                                         ]
                                     }
+                                },
+                                {
+                                    "id": "thread-3",
+                                    "isResolved": False,
+                                    "path": "file3.py",
+                                    "startLine": None,
+                                    "line": None,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-3", "body": "File comment", "author": {"login": "reviewer3"}, "createdAt": "2026-07-17T12:40:00Z"}
+                                        ]
+                                    }
                                 }
                             ]
                         }
@@ -168,6 +180,9 @@ class TestThreadHelper(unittest.TestCase):
             self.assertIn("File: file1.py:L5-L10", printed_str)
             # Check single line printing
             self.assertIn("File: file2.py:20", printed_str)
+            # Check None line printing (should output filename only)
+            self.assertIn("File: file3.py", printed_str)
+            self.assertNotIn("file3.py:None", printed_str)
 
     # // #endregion
 

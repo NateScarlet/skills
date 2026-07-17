@@ -144,8 +144,11 @@ def action_list(args):
         for t in filtered_threads:
             print(f"ID:   {t['id']}")
             status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
-            line_str = f"L{t['startLine']}-L{t['line']}" if t.get("startLine") and t["startLine"] != t["line"] else str(t["line"])
-            print(f"File: {t['path']}:{line_str}{status_str}")
+            if t.get("line") is not None:
+                line_suffix = f":L{t['startLine']}-L{t['line']}" if t.get("startLine") and t["startLine"] != t["line"] else f":{t['line']}"
+            else:
+                line_suffix = ""
+            print(f"File: {t['path']}{line_suffix}{status_str}")
             print("Comments:")
             for c in t['comments']:
                 print(f"  - [{c['author']}]: {c['body']}")
