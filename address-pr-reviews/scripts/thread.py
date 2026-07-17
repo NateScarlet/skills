@@ -80,6 +80,7 @@ def action_list(args):
               id
               isResolved
               path
+              startLine
               line
               comments(first: 50) {
                 nodes {
@@ -128,6 +129,7 @@ def action_list(args):
                 "id": t.get("id"),
                 "isResolved": t.get("isResolved", False),
                 "path": t.get("path"),
+                "startLine": t.get("startLine"),
                 "line": t.get("line"),
                 "comments": comments
             })
@@ -142,7 +144,8 @@ def action_list(args):
         for t in filtered_threads:
             print(f"ID:   {t['id']}")
             status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
-            print(f"File: {t['path']}:{t['line']}{status_str}")
+            line_str = f"L{t['startLine']}-L{t['line']}" if t.get("startLine") and t["startLine"] != t["line"] else str(t["line"])
+            print(f"File: {t['path']}:{line_str}{status_str}")
             print("Comments:")
             for c in t['comments']:
                 print(f"  - [{c['author']}]: {c['body']}")

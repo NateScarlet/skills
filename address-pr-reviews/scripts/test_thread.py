@@ -53,6 +53,7 @@ class TestThreadHelper(unittest.TestCase):
                                     "id": "thread-1",
                                     "isResolved": False,
                                     "path": "file1.py",
+                                    "startLine": 5,
                                     "line": 10,
                                     "comments": {
                                         "nodes": [
@@ -69,6 +70,7 @@ class TestThreadHelper(unittest.TestCase):
                                     "id": "thread-2",
                                     "isResolved": True,
                                     "path": "file2.py",
+                                    "startLine": 20,
                                     "line": 20,
                                     "comments": {
                                         "nodes": [
@@ -104,7 +106,68 @@ class TestThreadHelper(unittest.TestCase):
             self.assertEqual(len(parsed), 1)
             self.assertEqual(parsed[0]["id"], "thread-1")
             self.assertFalse(parsed[0]["isResolved"])
+            self.assertEqual(parsed[0]["startLine"], 5)
+            self.assertEqual(parsed[0]["line"], 10)
             self.assertEqual(parsed[0]["comments"][0]["author"], "Assistant")
+
+    @patch('thread.run_graphql')
+    @patch('thread.get_repo_owner_and_name')
+    def test_action_list_text_output(self, mock_get_repo, mock_run_graphql):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_run_graphql.return_value = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "reviewThreads": {
+                            "nodes": [
+                                {
+                                    "id": "thread-1",
+                                    "isResolved": False,
+                                    "path": "file1.py",
+                                    "startLine": 5,
+                                    "line": 10,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-1", "body": "Fix this bug", "author": {"login": "reviewer1"}, "createdAt": "2026-07-17T12:00:00Z"}
+                                        ]
+                                    }
+                                },
+                                {
+                                    "id": "thread-2",
+                                    "isResolved": False,
+                                    "path": "file2.py",
+                                    "startLine": None,
+                                    "line": 20,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-2", "body": "Nice change", "author": {"login": "reviewer2"}, "createdAt": "2026-07-17T12:30:00Z"}
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+
+        # Mock argparse arguments
+        args = MagicMock()
+        args.pr = 42
+        args.all = False
+        args.json = False
+
+        with patch('sys.stdout') as mock_stdout:
+            thread.action_list(args)
+            
+            # Extract all printed strings
+            printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
+            printed_str = "".join(printed_calls)
+            
+            # Check range printing
+            self.assertIn("File: file1.py:L5-L10", printed_str)
+            # Check single line printing
+            self.assertIn("File: file2.py:20", printed_str)
 
     # // #endregion
 
