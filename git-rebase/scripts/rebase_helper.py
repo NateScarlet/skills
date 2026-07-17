@@ -365,7 +365,7 @@ def cmd_abort():
         sys.exit(code)
 
 def cmd_sequence_editor(todo_file):
-    """Internal command triggered by Git to rewrite git-rebase-todo file."""
+    """Internal command triggered by Git to rewrite git-rebase-todo file, supporting commit reordering."""
     actions_str = os.environ.get('REBASE_HELPER_ACTIONS', '')
     if not actions_str:
         sys.exit(0)
@@ -382,23 +382,41 @@ def cmd_sequence_editor(todo_file):
     with open(todo_file, 'r', encoding='utf-8') as f:
         lines = f.readlines()
         
-    new_lines = []
+    # Map commit hashes to their original lines
+    line_map = {}
+    unmatched_lines = []
+    
     for line in lines:
-        parts = line.split()
-        if len(parts) >= 2 and not line.startswith('#'):
-            action = parts[0]
-            commit_hash = parts[1]
+        if line.startswith('#') or not line.strip():
+            unmatched_lines.append(line)
+            continue
             
-            matched_action = None
-            for h, act in actions.items():
+        parts = line.split()
+        if len(parts) >= 2:
+            commit_hash = parts[1]
+            matched_key = None
+            for h in actions.keys():
                 if commit_hash.startswith(h) or h.startswith(commit_hash):
-                    matched_action = act
+                    matched_key = h
                     break
-            if matched_action:
-                parts[0] = matched_action
-                new_lines.append(" ".join(parts) + "\n")
-                continue
-        new_lines.append(line)
+            if matched_key:
+                line_map[matched_key] = line
+            else:
+                unmatched_lines.append(line)
+        else:
+            unmatched_lines.append(line)
+            
+    # Build new todo lines in the order specified by the user's actions
+    new_lines = []
+    for h, act in actions.items():
+        if h in line_map:
+            line = line_map[h]
+            parts = line.split()
+            parts[0] = act
+            new_lines.append(" ".join(parts) + "\n")
+            
+    # Append any unmatched lines (e.g. comments or unspecified commits)
+    new_lines.extend(unmatched_lines)
         
     with open(todo_file, 'w', encoding='utf-8') as f:
         f.writelines(new_lines)
