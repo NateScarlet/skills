@@ -150,7 +150,7 @@ def action_list(args):
 def action_reply(args):
     mutation = """
     mutation($threadId: ID!, $body: String!) {
-      addPullRequestReviewThreadReply(input: { threadId: $threadId, body: $body }) {
+      addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
         comment {
           id
           body
