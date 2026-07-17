@@ -10,7 +10,7 @@ import thread
 
 class TestThreadHelper(unittest.TestCase):
 
-    # // #region Test cases for Git metadata detection
+    #region Test cases for Git metadata detection
 
     @patch('thread.run_cmd')
     def test_get_repo_owner_and_name_success(self, mock_run_cmd):
@@ -33,9 +33,9 @@ class TestThreadHelper(unittest.TestCase):
         self.assertEqual(pr_number, 42)
         mock_run_cmd.assert_called_once_with(["gh", "pr", "view", "--json", "number"])
 
-    # // #endregion
+    #endregion
 
-    # // #region Test cases for Action: List
+    #region Test cases for Action: List
 
     @patch('thread.run_graphql')
     @patch('thread.get_repo_owner_and_name')
@@ -184,9 +184,9 @@ class TestThreadHelper(unittest.TestCase):
             self.assertIn("File: file3.py", printed_str)
             self.assertNotIn("file3.py:None", printed_str)
 
-    # // #endregion
+    #endregion
 
-    # // #region Test cases for Action: Resolve
+    #region Test cases for Action: Resolve
     @patch('thread.run_graphql')
     def test_action_resolve_without_message(self, mock_run_graphql):
         args = MagicMock()
@@ -221,7 +221,7 @@ class TestThreadHelper(unittest.TestCase):
         second_call_args = mock_run_graphql.call_args_list[1]
         self.assertIn("resolveReviewThread", second_call_args[0][0])
         self.assertEqual(second_call_args[0][1], {"threadId": "thread-1"})
-    # // #endregion
+    #endregion
 
 if __name__ == "__main__":
     unittest.main()

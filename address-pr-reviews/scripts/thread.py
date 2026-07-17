@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-# // #region Helper Functions
+#region Helper Functions
 
 def run_cmd(args, input_str=None):
     """Run a system command and return stdout. Raises Exception on error."""
@@ -70,9 +70,9 @@ def run_graphql(query, variables=None):
         
     return data
 
-# // #endregion
+#endregion
 
-# // #region Action: List
+#region Action: List
 
 def action_list(args):
     owner, repo = get_repo_owner_and_name()
@@ -161,9 +161,9 @@ def action_list(args):
                 print(f"  - [{c['author']}]: {c['body']}")
             print("---")
 
-# // #endregion
+#endregion
 
-# // #region Action: Reply
+#region Action: Reply
 
 def action_reply(args):
     body = args.body
@@ -187,9 +187,9 @@ def action_reply(args):
         sys.stderr.write(f"Error: Failed to reply to thread: {e}\n")
         sys.exit(1)
 
-# // #endregion
+#endregion
 
-# // #region Action: Resolve & Unresolve
+#region Action: Resolve & Unresolve
 
 def action_resolve(args):
     if args.message:
@@ -248,9 +248,9 @@ def action_unresolve(args):
         sys.stderr.write(f"Error: Failed to unresolve thread: {e}\n")
         sys.exit(1)
 
-# // #endregion
+#endregion
 
-# // #region CLI Entrypoint
+#region CLI Entrypoint
 
 def main():
     # Force UTF-8 encoding for standard output and error to avoid encoding crashes on Windows
@@ -298,4 +298,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-# // #endregion
+#endregion
