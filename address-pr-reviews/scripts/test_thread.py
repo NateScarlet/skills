@@ -171,5 +171,42 @@ class TestThreadHelper(unittest.TestCase):
 
     # // #endregion
 
+    # // #region Test cases for Action: Resolve
+    @patch('thread.run_graphql')
+    def test_action_resolve_without_message(self, mock_run_graphql):
+        args = MagicMock()
+        args.thread_id = "thread-1"
+        args.message = None
+
+        thread.action_resolve(args)
+
+        # Should only call resolveReviewThread mutation
+        mock_run_graphql.assert_called_once()
+        called_query = mock_run_graphql.call_args[0][0]
+        self.assertIn("resolveReviewThread", called_query)
+        self.assertEqual(mock_run_graphql.call_args[0][1], {"threadId": "thread-1"})
+
+    @patch('thread.run_graphql')
+    def test_action_resolve_with_message(self, mock_run_graphql):
+        args = MagicMock()
+        args.thread_id = "thread-1"
+        args.message = "Addressed in code"
+
+        thread.action_resolve(args)
+
+        # Should call addPullRequestReviewThreadReply, then resolveReviewThread
+        self.assertEqual(mock_run_graphql.call_count, 2)
+        
+        # First call is reply
+        first_call_args = mock_run_graphql.call_args_list[0]
+        self.assertIn("addPullRequestReviewThreadReply", first_call_args[0][0])
+        self.assertEqual(first_call_args[0][1], {"threadId": "thread-1", "body": "🤖 Addressed in code"})
+        
+        # Second call is resolve
+        second_call_args = mock_run_graphql.call_args_list[1]
+        self.assertIn("resolveReviewThread", second_call_args[0][0])
+        self.assertEqual(second_call_args[0][1], {"threadId": "thread-1"})
+    # // #endregion
+
 if __name__ == "__main__":
     unittest.main()

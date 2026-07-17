@@ -182,6 +182,27 @@ def action_reply(args):
 # // #region Action: Resolve & Unresolve
 
 def action_resolve(args):
+    if args.message:
+        body = args.message
+        if not body.startswith("🤖"):
+            body = f"🤖 {body}"
+
+        reply_mutation = """
+        mutation($threadId: ID!, $body: String!) {
+          addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+            comment {
+              id
+            }
+          }
+        }
+        """
+        try:
+            run_graphql(reply_mutation, {"threadId": args.thread_id, "body": body})
+            print(f"Successfully replied to thread {args.thread_id}.")
+        except Exception as e:
+            sys.stderr.write(f"Error: Failed to reply to thread: {e}\n")
+            sys.exit(1)
+
     mutation = """
     mutation($threadId: ID!) {
       resolveReviewThread(input: { threadId: $threadId }) {
@@ -247,6 +268,7 @@ def main():
     # Subcommand: resolve
     resolve_parser = subparsers.add_parser("resolve", help="Mark a review thread as resolved.")
     resolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to resolve.")
+    resolve_parser.add_argument("-m", "--message", type=str, default=None, help="Optional message to reply with before resolving.")
     
     # Subcommand: unresolve
     unresolve_parser = subparsers.add_parser("unresolve", help="Mark a review thread as unresolved.")

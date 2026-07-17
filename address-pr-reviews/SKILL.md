@@ -56,12 +56,13 @@ For each active review thread:
 Once you have successfully implemented a fix:
 
 #### 1. For Inline Review Threads
-- **(Optional) Reply to the thread** to explain your changes:
+- **Resolve the thread** to mark it as resolved on GitHub. You can optionally reply to the thread at the same time using the `-m` (or `--message`) argument (recommended):
+  ```bash
+  python <path_to_skill>/scripts/thread.py resolve <thread_id> -m "Addressed in commit xxxxx."
+  ```
+- *Alternatively, reply and resolve separately if needed:*
   ```bash
   python <path_to_skill>/scripts/thread.py reply <thread_id> "Addressed in commit xxxxx."
-  ```
-- **Resolve the thread** to mark it as resolved on GitHub:
-  ```bash
   python <path_to_skill>/scripts/thread.py resolve <thread_id>
   ```
   *(If you made a mistake, you can unresolve it via: `python <path_to_skill>/scripts/thread.py unresolve <thread_id>`)*
