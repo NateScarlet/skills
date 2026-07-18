@@ -36,6 +36,6 @@ description: Use when the user wants to add, modify, or update SQLite database s
 
 ---
 
-Go template: `examples/migrate.go`
+Go template: `<skill-dir>/examples/migrate.go`
 
-Python template: `examples/migrate.py`
+Python template: `<skill-dir>/examples/migrate.py`
