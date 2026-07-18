@@ -112,6 +112,7 @@ class TestThreadHelper(unittest.TestCase):
             self.assertEqual(parsed[0]["startLine"], 5)
             self.assertEqual(parsed[0]["line"], 10)
             self.assertEqual(parsed[0]["comments"][0]["author"], "Assistant")
+            self.assertEqual(parsed[0]["comments"][0]["body"], "Fix this bug please")
 
     @patch('thread.run_graphql')
     @patch('thread.get_repo_owner_and_name')
@@ -222,7 +223,7 @@ class TestThreadHelper(unittest.TestCase):
             self.assertIn("File: file3.py", printed_str)
             self.assertNotIn("file3.py:1", printed_str)
             # Check outdated line comment
-            self.assertIn("File: file4.py:39 (outdated)", printed_str)
+            self.assertIn("File: file4.py:39 (line outdated)", printed_str)
             # Check outdated range comment
             self.assertIn("File: file5.py:L176-L185 (range outdated)", printed_str)
 

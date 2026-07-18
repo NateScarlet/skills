@@ -193,6 +193,9 @@ def action_list(args):
             author = c.get("author", {}).get("login") if c.get("author") else "ghost"
             if body.startswith("🤖"):
                 author = "Assistant"
+                body = body[len("🤖"):]
+                if body.startswith(" "):
+                    body = body[1:]
             comments.append({
                 "id": c.get("id"),
                 "author": author,
