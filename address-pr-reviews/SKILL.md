@@ -15,7 +15,7 @@ Use this skill when you need to address feedback from a Pull Request review. It 
 To identify all feedback that needs to be addressed, you must look at both **inline review threads** and **global PR comments**:
 
 #### 1. Inline Review Threads
-Run the script at <skill-dir>/scripts/thread.py to find comments tied to specific lines of code:
+Run the script at [thread.py](scripts/thread.py) to find comments tied to specific lines of code:
 
 ```bash
 python thread.py list

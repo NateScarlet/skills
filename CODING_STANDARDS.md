@@ -6,11 +6,9 @@
 
 ### 相对路径引用规范
 
-在编写技能说明文档（`SKILL.md`）时，如需引用技能（SKILL）目录内的相关脚本、模板、例程或其他辅助文件，应遵守以下相对路径引用规范：
+在编写技能说明文档（`SKILL.md`）时，如需引用技能（SKILL）目录内的相关脚本、模板、例程或其他辅助文件，应遵守以下 markdown 标准相对链接规范：
 
-- **禁止添加 `./` 前缀：** 引用相对于 SKILL 路径的文件时，**不得**使用带有 `./` 开头的形式（如 `./scripts/helper.py` 或 `./examples/template.py`）。
-- **理由：** 前缀 `./` 在很多命令行或解析上下文里代表当前工作目录（Workspace Root）。添加 `./` 容易误导 AI Agent，使其错误地认为可以直接在工作区根目录下定位或执行该路径，从而导致运行错误或查找失败。
-- **使用 `<skill-dir>/` 且仅说明一次完整相对路径：** 在整个技能文档中，对引用的辅助文件**仅在第一次提及或说明时**使用以字面量 `<skill-dir>/` 开头的完整相对路径（例如 `<skill-dir>/scripts/helper.py`、`<skill-dir>/examples/template.py`）。
-- **理由：** 包含字面量 `<skill-dir>/` 前缀可以避免 Agent 将其误解为当前项目仓库根目录（因为技能可能会被安装到全局等不同位置）。第一次之后重复使用完整相对路径会让文档冗长。
+- **首次说明使用 markdown 相对链接：** 对引用的辅助文件**仅在第一次提及或说明时**使用 markdown 相对链接格式：`[basename](relative/path)`，例如 `[helper.py](scripts/helper.py)`、`[template.py](examples/template.py)`。
+- **理由：** markdown 相对链接是文件系统无关的标准引用方式，GitHub 等平台会自动渲染并可点击跳转。链接路径相对于 SKILL.md 文件自身所在目录，不依赖工作目录，不会被 Agent 错误解析。
 - **后续引用使用文件名（basename）：** 在第一次指明完整路径后的所有后续提及、说明、代码块及命令行示例中，**均仅使用文件名 basename**（例如 `helper.py`、`template.py`）。
 

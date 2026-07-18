@@ -5,7 +5,7 @@ description: Use when the user wants to rebase the current branch onto a target 
 
 ## Core Commands
 
-The Python helper script at <skill-dir>/scripts/helper.py wraps the complete lifecycle:
+The Python helper script at [helper.py](scripts/helper.py) wraps the complete lifecycle:
 - `python helper.py rebase <target> [--todo-file <path>]`: Start rebase (with optional todo instruction file).
 - `python helper.py resolve`: Inspect active conflicts.
 - `python helper.py continue`: Stage files and continue rebase.
