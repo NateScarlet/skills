@@ -28,6 +28,21 @@ This automatically searches for the PR corresponding to the current branch and l
 python scripts/thread.py list --pr <PR_NUMBER>
 ```
 
+*If you want to query a specific repository and PR:*
+```bash
+python scripts/thread.py list --repo <OWNER/REPO> --pr <PR_NUMBER>
+```
+
+*To filter comments by file path (substring match):*
+```bash
+python scripts/thread.py list --path <file_path>
+```
+
+*To filter comments by comment author:*
+```bash
+python scripts/thread.py list --author <username>
+```
+
 *To output the data in structured JSON format:*
 ```bash
 python scripts/thread.py list --json

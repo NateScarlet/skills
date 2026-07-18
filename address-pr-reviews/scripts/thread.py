@@ -34,8 +34,16 @@ def check_gh_installed():
         sys.stderr.write("Error: GitHub CLI ('gh') is not installed or not in PATH.\n")
         sys.exit(1)
 
-def get_repo_owner_and_name():
-    """Retrieve owner and repo name from the local git directory using gh repo view."""
+def get_repo_owner_and_name(args):
+    """Retrieve owner and repo name from the specified --repo argument or local git directory."""
+    if hasattr(args, "repo") and args.repo:
+        if "/" in args.repo:
+            parts = args.repo.split("/", 1)
+            return parts[0], parts[1]
+        else:
+            sys.stderr.write("Error: Repo argument must be in format 'owner/repo'.\n")
+            sys.exit(1)
+
     try:
         output = run_cmd(["gh", "repo", "view", "--json", "owner,name"])
         data = json.loads(output)
@@ -75,21 +83,29 @@ def run_graphql(query, variables=None):
 #region Action: List
 
 def action_list(args):
-    owner, repo = get_repo_owner_and_name()
+    owner, repo = get_repo_owner_and_name(args)
     pr_number = args.pr if args.pr is not None else get_pr_number()
     
+    # GraphQL query with cursor pagination for reviewThreads and last 50 comments for each thread
     query = """
-    query($owner: String!, $repo: String!, $prNumber: Int!) {
+    query($owner: String!, $repo: String!, $prNumber: Int!, $cursor: String) {
       repository(owner: $owner, name: $repo) {
         pullRequest(number: $prNumber) {
-          reviewThreads(first: 100) {
+          reviewThreads(first: 100, after: $cursor) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
             nodes {
               id
               isResolved
               path
               startLine
               line
-              comments(first: 50) {
+              comments(last: 50) {
+                pageInfo {
+                  hasPreviousPage
+                }
                 nodes {
                   id
                   body
@@ -106,46 +122,86 @@ def action_list(args):
     }
     """
     
-    result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
+    threads = []
+    has_next_page = True
+    cursor = None
     
-    pull_request = result.get("data", {}).get("repository", {}).get("pullRequest")
-    if not pull_request:
-        sys.stderr.write(f"Error: Pull Request #{pr_number} not found in repository {owner}/{repo}.\n")
-        sys.exit(1)
+    # Fetch review threads in a loop until all pages are retrieved
+    while has_next_page:
+        variables = {"owner": owner, "repo": repo, "prNumber": pr_number}
+        if cursor:
+            variables["cursor"] = cursor
+            
+        result = run_graphql(query, variables)
         
-    threads = pull_request.get("reviewThreads", {}).get("nodes", [])
-    
-    # Filter threads
+        pull_request = result.get("data", {}).get("repository", {}).get("pullRequest")
+        if not pull_request:
+            sys.stderr.write(f"Error: Pull Request #{pr_number} not found in repository {owner}/{repo}.\n")
+            sys.exit(1)
+            
+        threads_conn = pull_request.get("reviewThreads") or {}
+        threads.extend(threads_conn.get("nodes") or [])
+        
+        page_info = threads_conn.get("pageInfo") or {}
+        has_next_page = page_info.get("hasNextPage", False)
+        cursor = page_info.get("endCursor")
+        
+    # Process and filter threads on the client-side
     filtered_threads = []
     for t in threads:
-        if args.all or not t.get("isResolved", False):
-            # Parse comments
-            comments = []
-            for c in t.get("comments", {}).get("nodes", []):
-                body = c.get("body", "") or ""
-                author = c.get("author", {}).get("login") if c.get("author") else "ghost"
-                if body.startswith("🤖"):
-                    author = "Assistant"
-                comments.append({
-                    "id": c.get("id"),
-                    "author": author,
-                    "body": body,
-                    "createdAt": c.get("createdAt")
-                })
-            filtered_threads.append({
-                "id": t.get("id"),
-                "isResolved": t.get("isResolved", False),
-                "path": t.get("path"),
-                "startLine": t.get("startLine"),
-                "line": t.get("line"),
-                "comments": comments
+        # Default resolved state filter
+        if not args.all and t.get("isResolved", False):
+            continue
+            
+        # File path filter (substring match, case-insensitive)
+        if args.path:
+            thread_path = t.get("path") or ""
+            if args.path.lower() not in thread_path.lower():
+                continue
+                
+        # Parse comments
+        comments_conn = t.get("comments") or {}
+        comments_nodes = comments_conn.get("nodes") or []
+        has_prev_comments = (comments_conn.get("pageInfo") or {}).get("hasPreviousPage", False)
+        
+        comments = []
+        for c in comments_nodes:
+            body = c.get("body", "") or ""
+            author = c.get("author", {}).get("login") if c.get("author") else "ghost"
+            if body.startswith("🤖"):
+                author = "Assistant"
+            comments.append({
+                "id": c.get("id"),
+                "author": author,
+                "body": body,
+                "createdAt": c.get("createdAt")
             })
+            
+        # Comment author filter (case-insensitive)
+        if args.author:
+            author_match = False
+            for c in comments:
+                if c["author"].lower() == args.author.lower():
+                    author_match = True
+                    break
+            if not author_match:
+                continue
+                
+        filtered_threads.append({
+            "id": t.get("id"),
+            "isResolved": t.get("isResolved", False),
+            "path": t.get("path"),
+            "startLine": t.get("startLine"),
+            "line": t.get("line"),
+            "comments": comments,
+            "hasPreviousComments": has_prev_comments
+        })
             
     if args.json:
         print(json.dumps(filtered_threads, indent=2))
     else:
         if not filtered_threads:
-            print("No unresolved review comments found.")
+            print("No matching review comments found.")
             return
             
         for t in filtered_threads:
@@ -157,6 +213,8 @@ def action_list(args):
                 line_suffix = ""
             print(f"File: {t['path']}{line_suffix}{status_str}")
             print("Comments:")
+            if t.get("hasPreviousComments"):
+                print("  - ... [omitted older comments] ...")
             for c in t['comments']:
                 print(f"  - [{c['author']}]: {c['body']}")
             print("---")
@@ -267,7 +325,10 @@ def main():
     # Subcommand: list
     list_parser = subparsers.add_parser("list", help="List review comments for a Pull Request.")
     list_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
+    list_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
     list_parser.add_argument("--all", action="store_true", help="List all review comments, including resolved ones.")
+    list_parser.add_argument("--path", type=str, default=None, help="Filter comments by file path (substring match).")
+    list_parser.add_argument("--author", type=str, default=None, help="Filter comments by author username.")
     list_parser.add_argument("--json", action="store_true", help="Output in structured JSON format.")
     
     # Subcommand: reply
