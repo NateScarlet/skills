@@ -95,6 +95,9 @@ class TestThreadHelper(unittest.TestCase):
         args.pr = 42
         args.all = False
         args.json = True
+        args.path = None
+        args.author = None
+        args.repo = None
 
         with patch('sys.stdout') as mock_stdout:
             thread.action_list(args)
@@ -148,11 +151,43 @@ class TestThreadHelper(unittest.TestCase):
                                     "id": "thread-3",
                                     "isResolved": False,
                                     "path": "file3.py",
+                                    "subjectType": "FILE",
                                     "startLine": None,
-                                    "line": None,
+                                    "line": 1,
                                     "comments": {
                                         "nodes": [
                                             {"id": "comment-3", "body": "File comment", "author": {"login": "reviewer3"}, "createdAt": "2026-07-17T12:40:00Z"}
+                                        ]
+                                    }
+                                },
+                                {
+                                    "id": "thread-4",
+                                    "isResolved": False,
+                                    "path": "file4.py",
+                                    "subjectType": "LINE",
+                                    "isOutdated": True,
+                                    "startLine": None,
+                                    "line": None,
+                                    "originalLine": 39,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-4", "body": "Outdated line comment", "author": {"login": "reviewer4"}, "createdAt": "2026-07-17T12:45:00Z"}
+                                        ]
+                                    }
+                                },
+                                {
+                                    "id": "thread-5",
+                                    "isResolved": False,
+                                    "path": "file5.py",
+                                    "subjectType": "LINE",
+                                    "isOutdated": True,
+                                    "startLine": None,
+                                    "line": None,
+                                    "originalStartLine": 176,
+                                    "originalLine": 185,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-5", "body": "Outdated range comment", "author": {"login": "reviewer5"}, "createdAt": "2026-07-17T12:50:00Z"}
                                         ]
                                     }
                                 }
@@ -168,6 +203,9 @@ class TestThreadHelper(unittest.TestCase):
         args.pr = 42
         args.all = False
         args.json = False
+        args.path = None
+        args.author = None
+        args.repo = None
 
         with patch('sys.stdout') as mock_stdout:
             thread.action_list(args)
@@ -180,9 +218,13 @@ class TestThreadHelper(unittest.TestCase):
             self.assertIn("File: file1.py:L5-L10", printed_str)
             # Check single line printing
             self.assertIn("File: file2.py:20", printed_str)
-            # Check None line printing (should output filename only)
+            # Check file-level comment printing (should ignore default line 1 and output filename only)
             self.assertIn("File: file3.py", printed_str)
-            self.assertNotIn("file3.py:None", printed_str)
+            self.assertNotIn("file3.py:1", printed_str)
+            # Check outdated line comment
+            self.assertIn("File: file4.py:39 (outdated)", printed_str)
+            # Check outdated range comment
+            self.assertIn("File: file5.py:L176-L185 (range outdated)", printed_str)
 
     #endregion
 

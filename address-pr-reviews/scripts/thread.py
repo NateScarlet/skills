@@ -34,7 +34,7 @@ def check_gh_installed():
         sys.stderr.write("Error: GitHub CLI ('gh') is not installed or not in PATH.\n")
         sys.exit(1)
 
-def get_repo_owner_and_name(args):
+def get_repo_owner_and_name(args=None):
     """Retrieve owner and repo name from the specified --repo argument or local git directory."""
     if hasattr(args, "repo") and args.repo:
         if "/" in args.repo:
@@ -100,8 +100,12 @@ def action_list(args):
               id
               isResolved
               path
+              subjectType
               startLine
               line
+              originalStartLine
+              originalLine
+              isOutdated
               comments(last: 50) {
                 pageInfo {
                   hasPreviousPage
@@ -159,6 +163,25 @@ def action_list(args):
             if args.path.lower() not in thread_path.lower():
                 continue
                 
+        # Parse thread location properties
+        subject_type = t.get("subjectType")
+        is_outdated = t.get("isOutdated", False)
+        
+        # Determine line and startLine (fallback to original ones if outdated)
+        line = t.get("line")
+        start_line = t.get("startLine")
+        
+        if is_outdated:
+            if line is None:
+                line = t.get("originalLine")
+            if start_line is None:
+                start_line = t.get("originalStartLine")
+                
+        # Check if it's a file-level comment (ignores GitHub's default line: 1)
+        if subject_type == "FILE":
+            line = None
+            start_line = None
+                
         # Parse comments
         comments_conn = t.get("comments") or {}
         comments_nodes = comments_conn.get("nodes") or []
@@ -191,8 +214,9 @@ def action_list(args):
             "id": t.get("id"),
             "isResolved": t.get("isResolved", False),
             "path": t.get("path"),
-            "startLine": t.get("startLine"),
-            "line": t.get("line"),
+            "startLine": start_line,
+            "line": line,
+            "isOutdated": is_outdated,
             "comments": comments,
             "hasPreviousComments": has_prev_comments
         })
@@ -207,10 +231,19 @@ def action_list(args):
         for t in filtered_threads:
             print(f"ID:   {t['id']}")
             status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
+            
+            # Format line suffix with outdated annotations
+            line_suffix = ""
             if t.get("line") is not None:
-                line_suffix = f":L{t['startLine']}-L{t['line']}" if t.get("startLine") and t["startLine"] != t["line"] else f":{t['line']}"
-            else:
-                line_suffix = ""
+                if t.get("startLine") and t["startLine"] != t["line"]:
+                    line_suffix = f":L{t['startLine']}-L{t['line']}"
+                    if t.get("isOutdated"):
+                        line_suffix += " (range outdated)"
+                else:
+                    line_suffix = f":{t['line']}"
+                    if t.get("isOutdated"):
+                        line_suffix += " (line outdated)"
+                        
             print(f"File: {t['path']}{line_suffix}{status_str}")
             print("Comments:")
             if t.get("hasPreviousComments"):
