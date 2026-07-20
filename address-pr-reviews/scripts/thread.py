@@ -224,36 +224,33 @@ def action_list(args):
             "hasPreviousComments": has_prev_comments
         })
             
-    if args.json:
-        print(json.dumps(filtered_threads, indent=2))
-    else:
-        if not filtered_threads:
-            print("No matching review comments found.")
-            return
-            
-        for t in filtered_threads:
-            print(f"ID:   {t['id']}")
-            status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
-            
-            # Format line suffix with outdated annotations
-            line_suffix = ""
-            if t.get("line") is not None:
-                if t.get("startLine") and t["startLine"] != t["line"]:
-                    line_suffix = f":L{t['startLine']}-L{t['line']}"
-                    if t.get("isOutdated"):
-                        line_suffix += " (range outdated)"
-                else:
-                    line_suffix = f":{t['line']}"
-                    if t.get("isOutdated"):
-                        line_suffix += " (line outdated)"
-                        
-            print(f"File: {t['path']}{line_suffix}{status_str}")
-            print("Comments:")
-            if t.get("hasPreviousComments"):
-                print("  - ... [omitted older comments] ...")
-            for c in t['comments']:
-                print(f"  - [{c['author']}]: {c['body']}")
-            print("---")
+    if not filtered_threads:
+        print("No matching review comments found.")
+        return
+        
+    for t in filtered_threads:
+        print(f"ID:   {t['id']}")
+        status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
+        
+        # Format line suffix with outdated annotations
+        line_suffix = ""
+        if t.get("line") is not None:
+            if t.get("startLine") and t["startLine"] != t["line"]:
+                line_suffix = f":L{t['startLine']}-L{t['line']}"
+                if t.get("isOutdated"):
+                    line_suffix += " (range outdated)"
+            else:
+                line_suffix = f":{t['line']}"
+                if t.get("isOutdated"):
+                    line_suffix += " (line outdated)"
+                    
+        print(f"File: {t['path']}{line_suffix}{status_str}")
+        print("Comments:")
+        if t.get("hasPreviousComments"):
+            print("  - ... [omitted older comments] ...")
+        for c in t['comments']:
+            print(f"  - [{c['author']}]: {c['body']}")
+        print("---")
 
 #endregion
 
@@ -365,7 +362,6 @@ def main():
     list_parser.add_argument("--all", action="store_true", help="List all review comments, including resolved ones.")
     list_parser.add_argument("--path", type=str, default=None, help="Filter comments by file path (substring match).")
     list_parser.add_argument("--author", type=str, default=None, help="Filter comments by author username.")
-    list_parser.add_argument("--json", action="store_true", help="Output in structured JSON format.")
     
     # Subcommand: reply
     reply_parser = subparsers.add_parser("reply", help="Reply to a specific review comment thread.")

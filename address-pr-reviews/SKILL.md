@@ -43,10 +43,6 @@ python thread.py list --path <file_path>
 python thread.py list --author <username>
 ```
 
-*To output the data in structured JSON format:*
-```bash
-python thread.py list --json
-```
 
 #### 2. Global PR Description & Comments
 Review feedback may also be posted as general description updates or comments on the PR timeline. Retrieve these by running:
