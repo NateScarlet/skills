@@ -230,36 +230,67 @@ class TestThreadHelper(unittest.TestCase):
     #endregion
 
     #region Test cases for Action: Resolve
+    @patch('thread.get_pr_number')
+    @patch('thread.get_repo_owner_and_name')
     @patch('thread.run_graphql')
-    def test_action_resolve_without_message(self, mock_run_graphql):
+    def test_action_resolve_without_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
+
+        # First call: resolveReviewThread mutation
+        # Second call: query for unresolved threads count
+        mock_run_graphql.side_effect = [
+            {"data": {"resolveReviewThread": {"thread": {"id": "thread-1", "isResolved": True}}}},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                {"id": "thread-2", "isResolved": False},
+                {"id": "thread-3", "isResolved": False}
+            ]}}}}}
+        ]
+
         args = MagicMock()
         args.thread_id = "thread-1"
         args.message = None
+        args.pr = None
+        args.repo = None
 
         thread.action_resolve(args)
 
-        # Should only call resolveReviewThread mutation
-        mock_run_graphql.assert_called_once()
-        called_query = mock_run_graphql.call_args[0][0]
+        # Should call resolveReviewThread and then query unresolved threads
+        self.assertEqual(mock_run_graphql.call_count, 2)
+        called_query = mock_run_graphql.call_args_list[0][0][0]
         self.assertIn("resolveReviewThread", called_query)
-        self.assertEqual(mock_run_graphql.call_args[0][1], {"threadId": "thread-1"})
+        self.assertEqual(mock_run_graphql.call_args_list[0][0][1], {"threadId": "thread-1"})
 
+    @patch('thread.get_pr_number')
+    @patch('thread.get_repo_owner_and_name')
     @patch('thread.run_graphql')
-    def test_action_resolve_with_message(self, mock_run_graphql):
+    def test_action_resolve_with_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
+
+        # Three calls: reply, resolve, query unresolved
+        mock_run_graphql.side_effect = [
+            {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "comment-1"}}}},
+            {"data": {"resolveReviewThread": {"thread": {"id": "thread-1", "isResolved": True}}}},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}
+        ]
+
         args = MagicMock()
         args.thread_id = "thread-1"
         args.message = "Addressed in code"
+        args.pr = None
+        args.repo = None
 
         thread.action_resolve(args)
 
-        # Should call addPullRequestReviewThreadReply, then resolveReviewThread
-        self.assertEqual(mock_run_graphql.call_count, 2)
-        
+        # Should call addPullRequestReviewThreadReply, then resolveReviewThread, then query unresolved
+        self.assertEqual(mock_run_graphql.call_count, 3)
+
         # First call is reply
         first_call_args = mock_run_graphql.call_args_list[0]
         self.assertIn("addPullRequestReviewThreadReply", first_call_args[0][0])
         self.assertEqual(first_call_args[0][1], {"threadId": "thread-1", "body": "🤖 Addressed in code"})
-        
+
         # Second call is resolve
         second_call_args = mock_run_graphql.call_args_list[1]
         self.assertIn("resolveReviewThread", second_call_args[0][0])

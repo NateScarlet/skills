@@ -178,6 +178,7 @@ def cmd_rebase(target_branch, commands=None, todo_file=None):
     
     if not commits:
         print(f"No commits to rebase between '{target_branch}' and '{current_branch}'.")
+        print("The current branch has no new commits since the target branch. Push new commits or verify the branch name.")
         sys.exit(0)
     
     has_autosquash = False

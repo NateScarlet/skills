@@ -226,6 +226,7 @@ def action_list(args):
             
     if not filtered_threads:
         print("No matching review comments found.")
+        print("The PR may have no unresolved comments, or the filters may be too restrictive. Try `--all` to see all comments.")
         return
         
     for t in filtered_threads:
@@ -283,6 +284,9 @@ def action_reply(args):
 #region Action: Resolve & Unresolve
 
 def action_resolve(args):
+    owner, repo = get_repo_owner_and_name(args)
+    pr_number = args.pr if args.pr is not None else get_pr_number()
+
     if args.message:
         body = args.message
         if not body.startswith("🤖"):
@@ -320,6 +324,27 @@ def action_resolve(args):
     except Exception as e:
         sys.stderr.write(f"Error: Failed to resolve thread: {e}\n")
         sys.exit(1)
+
+    # Query remaining unresolved threads count
+    query = """
+    query($owner: String!, $repo: String!, $prNumber: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $prNumber) {
+          reviewThreads(first: 100) {
+            nodes {
+              id
+              isResolved
+            }
+          }
+        }
+      }
+    }
+    """
+    result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
+    threads = (result.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {}).get("nodes") or [])
+    unresolved_count = sum(1 for t in threads if not t.get("isResolved", False))
+    if unresolved_count > 0:
+        print(f"{unresolved_count} unresolved thread(s) remaining.")
 
 def action_unresolve(args):
     mutation = """
@@ -372,6 +397,8 @@ def main():
     resolve_parser = subparsers.add_parser("resolve", help="Mark a review thread as resolved.")
     resolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to resolve.")
     resolve_parser.add_argument("-m", "--message", type=str, default=None, help="Optional message to reply with before resolving.")
+    resolve_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
+    resolve_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
     
     # Subcommand: unresolve
     unresolve_parser = subparsers.add_parser("unresolve", help="Mark a review thread as unresolved.")
