@@ -94,7 +94,6 @@ class TestThreadHelper(unittest.TestCase):
         args = MagicMock()
         args.pr = 42
         args.all = False
-        args.json = True
         args.path = None
         args.author = None
         args.repo = None
@@ -102,17 +101,14 @@ class TestThreadHelper(unittest.TestCase):
         with patch('sys.stdout') as mock_stdout:
             thread.action_list(args)
             
-            # Since args.json=True, it should print only the unresolved thread (args.all=False)
-            output_str = mock_stdout.write.call_args_list[0][0][0]
-            import json
-            parsed = json.loads(output_str)
-            self.assertEqual(len(parsed), 1)
-            self.assertEqual(parsed[0]["id"], "thread-1")
-            self.assertFalse(parsed[0]["isResolved"])
-            self.assertEqual(parsed[0]["startLine"], 5)
-            self.assertEqual(parsed[0]["line"], 10)
-            self.assertEqual(parsed[0]["comments"][0]["author"], "Assistant")
-            self.assertEqual(parsed[0]["comments"][0]["body"], "Fix this bug please")
+            # Should print only the unresolved thread (args.all=False, resolved thread-2 filtered out)
+            printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
+            printed_str = "".join(printed_calls)
+            
+            self.assertIn("thread-1", printed_str)
+            self.assertNotIn("thread-2", printed_str)
+            self.assertIn("File: file1.py:L5-L10", printed_str)
+            self.assertIn("[Assistant]: Fix this bug please", printed_str)
 
     @patch('thread.run_graphql')
     @patch('thread.get_repo_owner_and_name')
@@ -203,7 +199,6 @@ class TestThreadHelper(unittest.TestCase):
         args = MagicMock()
         args.pr = 42
         args.all = False
-        args.json = False
         args.path = None
         args.author = None
         args.repo = None
