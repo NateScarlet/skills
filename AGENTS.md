@@ -17,3 +17,8 @@ Default five canonical labels: `needs-triage`, `needs-info`, `ready-for-agent`, 
 ### Domain docs
 
 Single-context layout: `CONTEXT.md` + `docs/adr/` at repo root. See `docs/agents/domain.md`.
+
+## Git 提交规则
+
+- **提交路径必须等于编辑路径。** 所有编辑操作（Edit/Write）都记录实际修改的文件路径。`git commit` 时只操作这些路径所在的仓库，绝不根据 skill metadata 的 location 字段推断仓库位置。
+- workspace 内的文件修改（包括全局 skill 在 workspace 的副本）只提交到 workspace 的 git repo，不尝试提交到全局路径。

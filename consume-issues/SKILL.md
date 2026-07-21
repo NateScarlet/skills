@@ -10,23 +10,25 @@ Unattended **treadmill** through all `ready-for-agent` issues in a repo: for eac
 
 ## Steps
 
-Process issues one at a time, in listing order. Serial processing catches implicit dependency edges that parallel dispatch would miss.
-
 ### 1. Identify the queue
 
-Query the repo's issue tracker for open `ready-for-agent` issues. If none, exit.
+Query the repo's issue tracker for open `ready-for-agent` issues (limit: 1). If none, exit.
 
-### 2. For each issue, run the issue loop
+### 2. Pick one issue
+
+Take the first `ready-for-agent` issue in listing order. **One issue only** — serial processing catches implicit dependency edges that parallel dispatch would miss.
+
+### 3. Read and classify
 
 Read the full body and comments. Comments often carry the actual spec — the body is authoritative when they conflict.
 
-- **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment stating what's missing. Do not ask the user. Stash any partial work, advance.
-- **Blocked?** Skip if the issue depends on another open issue.
+- **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment stating what's missing. Do not ask the user. Stash any partial work, jump to step 8.
+- **Blocked?** Skip if the issue depends on another open issue. Jump to step 8.
 - **Ready?** Proceed.
 
-### 3. Implement via subagent
+### 4. Implement via subagent
 
-Dispatch to a `general` subagent. Include:
+Dispatch to a single `general` subagent for this one issue. Include:
 
 - Issue body + all comments verbatim
 - Relevant file tree and coding standards
@@ -35,7 +37,9 @@ Dispatch to a `general` subagent. Include:
 
 Use the `implement` skill for the prompting structure.
 
-### 4. Verify
+**Do not dispatch subagents for multiple issues in parallel.** One subagent, one issue, then verify and commit before touching the next issue.
+
+### 5. Verify
 
 Run the full check command on the entire diff — changes in one issue can break unrelated tests.
 
@@ -45,13 +49,13 @@ If verification fails:
 - Prefer fixing the errors and committing them using `git commit --fixup <commit-hash>`.
 - Alternatively, if the current work is too broken or hard to rescue, you may stash the subagent's work (to discard it) and re-dispatch with the error output added to the prompt.
 
-### 5. Commit
+### 6. Commit
 
 Stage all changes and commit. Use conventional commit format with `Closes #N`. Scope matches the issue's feature area.
 
-### 6. Go to step 2
+### 7. Go to step 2
 
-### 7. Final pass
+### 8. Final pass
 
 After all issues are done, run the full suite once more. Run the `code-review` skill against the initial state (commit before the first issue) to catch cross-cutting errors the per-issue verification missed.
 
