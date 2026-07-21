@@ -80,6 +80,102 @@ def run_graphql(query, variables=None):
 
 #endregion
 
+#region Shared Thread Helpers
+
+def _filter_threads(threads, args):
+    """Filter and process raw GraphQL thread nodes into unified thread dicts."""
+    filtered = []
+    for t in threads:
+        if not args.all and t.get("isResolved", False):
+            continue
+
+        if args.path:
+            thread_path = t.get("path") or ""
+            if args.path.lower() not in thread_path.lower():
+                continue
+
+        subject_type = t.get("subjectType")
+        is_outdated = t.get("isOutdated", False)
+
+        line = t.get("line")
+        start_line = t.get("startLine")
+        if is_outdated:
+            if line is None:
+                line = t.get("originalLine")
+            if start_line is None:
+                start_line = t.get("originalStartLine")
+        if subject_type == "FILE":
+            line = None
+            start_line = None
+
+        comments_conn = t.get("comments") or {}
+        comments_nodes = comments_conn.get("nodes") or []
+        has_prev_comments = (comments_conn.get("pageInfo") or {}).get("hasPreviousPage", False)
+        comments = []
+        for c in comments_nodes:
+            body = c.get("body", "") or ""
+            author = c.get("author", {}).get("login") if c.get("author") else "ghost"
+            if body.startswith("🤖"):
+                author = "Assistant"
+                body = body[len("🤖"):]
+                if body.startswith(" "):
+                    body = body[1:]
+            comments.append({
+                "id": c.get("id"),
+                "author": author,
+                "body": body,
+                "createdAt": c.get("createdAt")
+            })
+
+        if args.author:
+            author_match = any(c["author"].lower() == args.author.lower() for c in comments)
+            if not author_match:
+                continue
+
+        filtered.append({
+            "id": t.get("id"),
+            "isResolved": t.get("isResolved", False),
+            "path": t.get("path"),
+            "startLine": start_line,
+            "line": line,
+            "isOutdated": is_outdated,
+            "comments": comments,
+            "hasPreviousComments": has_prev_comments
+        })
+    return filtered
+
+def _print_threads(filtered_threads, args):
+    """Print filtered threads to stdout."""
+    if not filtered_threads:
+        print("No matching review comments found.")
+        print("The PR may have no unresolved comments, or the filters may be too restrictive. Try `--all` to see all comments.")
+        return
+
+    for t in filtered_threads:
+        print(f"ID:   {t['id']}")
+        status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
+
+        line_suffix = ""
+        if t.get("line") is not None:
+            if t.get("startLine") and t["startLine"] != t["line"]:
+                line_suffix = f":L{t['startLine']}-L{t['line']}"
+                if t.get("isOutdated"):
+                    line_suffix += " (range outdated)"
+            else:
+                line_suffix = f":{t['line']}"
+                if t.get("isOutdated"):
+                    line_suffix += " (line outdated)"
+
+        print(f"File: {t['path']}{line_suffix}{status_str}")
+        print("Comments:")
+        if t.get("hasPreviousComments"):
+            print("  - ... [omitted older comments] ...")
+        for c in t['comments']:
+            print(f"  - [{c['author']}]: {c['body']}")
+        print("---")
+
+#endregion
+
 #region Action: List
 
 def action_list(args):
@@ -151,107 +247,131 @@ def action_list(args):
         cursor = page_info.get("endCursor")
         
     # Process and filter threads on the client-side
-    filtered_threads = []
-    for t in threads:
-        # Default resolved state filter
-        if not args.all and t.get("isResolved", False):
-            continue
-            
-        # File path filter (substring match, case-insensitive)
-        if args.path:
-            thread_path = t.get("path") or ""
-            if args.path.lower() not in thread_path.lower():
-                continue
-                
-        # Parse thread location properties
-        subject_type = t.get("subjectType")
-        is_outdated = t.get("isOutdated", False)
-        
-        # Determine line and startLine (fallback to original ones if outdated)
-        line = t.get("line")
-        start_line = t.get("startLine")
-        
-        if is_outdated:
-            if line is None:
-                line = t.get("originalLine")
-            if start_line is None:
-                start_line = t.get("originalStartLine")
-                
-        # Check if it's a file-level comment (ignores GitHub's default line: 1)
-        if subject_type == "FILE":
-            line = None
-            start_line = None
-                
-        # Parse comments
-        comments_conn = t.get("comments") or {}
-        comments_nodes = comments_conn.get("nodes") or []
-        has_prev_comments = (comments_conn.get("pageInfo") or {}).get("hasPreviousPage", False)
-        
-        comments = []
-        for c in comments_nodes:
-            body = c.get("body", "") or ""
-            author = c.get("author", {}).get("login") if c.get("author") else "ghost"
-            if body.startswith("🤖"):
-                author = "Assistant"
-                body = body[len("🤖"):]
-                if body.startswith(" "):
-                    body = body[1:]
-            comments.append({
-                "id": c.get("id"),
-                "author": author,
-                "body": body,
-                "createdAt": c.get("createdAt")
-            })
-            
-        # Comment author filter (case-insensitive)
-        if args.author:
-            author_match = False
-            for c in comments:
-                if c["author"].lower() == args.author.lower():
-                    author_match = True
-                    break
-            if not author_match:
-                continue
-                
-        filtered_threads.append({
-            "id": t.get("id"),
-            "isResolved": t.get("isResolved", False),
-            "path": t.get("path"),
-            "startLine": start_line,
-            "line": line,
-            "isOutdated": is_outdated,
-            "comments": comments,
-            "hasPreviousComments": has_prev_comments
-        })
-            
-    if not filtered_threads:
-        print("No matching review comments found.")
-        print("The PR may have no unresolved comments, or the filters may be too restrictive. Try `--all` to see all comments.")
-        return
-        
-    for t in filtered_threads:
-        print(f"ID:   {t['id']}")
-        status_str = f" ({'Resolved' if t['isResolved'] else 'Unresolved'})" if args.all else ""
-        
-        # Format line suffix with outdated annotations
-        line_suffix = ""
-        if t.get("line") is not None:
-            if t.get("startLine") and t["startLine"] != t["line"]:
-                line_suffix = f":L{t['startLine']}-L{t['line']}"
-                if t.get("isOutdated"):
-                    line_suffix += " (range outdated)"
-            else:
-                line_suffix = f":{t['line']}"
-                if t.get("isOutdated"):
-                    line_suffix += " (line outdated)"
-                    
-        print(f"File: {t['path']}{line_suffix}{status_str}")
-        print("Comments:")
-        if t.get("hasPreviousComments"):
-            print("  - ... [omitted older comments] ...")
-        for c in t['comments']:
-            print(f"  - [{c['author']}]: {c['body']}")
-        print("---")
+    filtered_threads = _filter_threads(threads, args)
+    _print_threads(filtered_threads, args)
+
+#endregion
+
+#region Action: Overview
+
+def action_overview(args):
+    """List inline review threads and global PR body/comments in a unified view."""
+    owner, repo = get_repo_owner_and_name(args)
+    pr_number = args.pr if args.pr is not None else get_pr_number()
+
+    # Single GraphQL query to fetch both review threads and PR body/comments
+    query = """
+    query($owner: String!, $repo: String!, $prNumber: Int!, $cursor: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $prNumber) {
+          body
+          comments(first: 100) {
+            nodes {
+              id
+              body
+              author {
+                login
+              }
+              createdAt
+            }
+          }
+          reviewThreads(first: 100, after: $cursor) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              id
+              isResolved
+              path
+              subjectType
+              startLine
+              line
+              originalStartLine
+              originalLine
+              isOutdated
+              comments(last: 50) {
+                pageInfo {
+                  hasPreviousPage
+                }
+                nodes {
+                  id
+                  body
+                  author {
+                    login
+                  }
+                  createdAt
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    # Fetch review threads with pagination
+    threads = []
+    has_next_page = True
+    cursor = None
+    pr_body = ""
+    global_comments = []
+
+    while has_next_page:
+        variables = {"owner": owner, "repo": repo, "prNumber": pr_number}
+        if cursor:
+            variables["cursor"] = cursor
+
+        result = run_graphql(query, variables)
+        pull_request = result.get("data", {}).get("repository", {}).get("pullRequest")
+        if not pull_request:
+            sys.stderr.write(f"Error: Pull Request #{pr_number} not found in repository {owner}/{repo}.\n")
+            sys.exit(1)
+
+        # Extract PR body and global comments (only on first page)
+        if not cursor:
+            pr_body = pull_request.get("body") or ""
+            comments_nodes = (pull_request.get("comments") or {}).get("nodes") or []
+            for c in comments_nodes:
+                body = c.get("body", "") or ""
+                author = c.get("author", {}).get("login") if c.get("author") else "ghost"
+                global_comments.append({
+                    "id": c.get("id"),
+                    "author": author,
+                    "body": body,
+                    "createdAt": c.get("createdAt")
+                })
+
+        threads_conn = pull_request.get("reviewThreads") or {}
+        threads.extend(threads_conn.get("nodes") or [])
+
+        page_info = threads_conn.get("pageInfo") or {}
+        has_next_page = page_info.get("hasNextPage", False)
+        cursor = page_info.get("endCursor")
+
+    # --- Print PR Body ---
+    print("=== PR Description ===")
+    if pr_body:
+        print(pr_body)
+    else:
+        print("(No PR description — the PR author may not have provided one.)")
+    print("")
+
+    # --- Print Global Comments ---
+    print("=== PR Global Comments ===")
+    if global_comments:
+        for c in global_comments:
+            print(f"  [{c['author']}] ({c['createdAt']}): {c['body']}")
+    else:
+        print("(No global comments — check the PR page directly for any manual review notes.)")
+    print("")
+
+    # --- Print Inline Review Threads ---
+    print("=== Inline Review Threads ===")
+
+    # Filter and print threads using shared helpers
+    filtered_threads = _filter_threads(threads, args)
+    _print_threads(filtered_threads, args)
 
 #endregion
 
@@ -325,7 +445,7 @@ def action_resolve(args):
         sys.stderr.write(f"Error: Failed to resolve thread: {e}\n")
         sys.exit(1)
 
-    # Query remaining unresolved threads count
+    # Query remaining unresolved threads with latest comment createdAt
     query = """
     query($owner: String!, $repo: String!, $prNumber: Int!) {
       repository(owner: $owner, name: $repo) {
@@ -334,6 +454,11 @@ def action_resolve(args):
             nodes {
               id
               isResolved
+              comments(last: 1) {
+                nodes {
+                  createdAt
+                }
+              }
             }
           }
         }
@@ -342,9 +467,24 @@ def action_resolve(args):
     """
     result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
     threads = (result.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {}).get("nodes") or [])
-    unresolved_count = sum(1 for t in threads if not t.get("isResolved", False))
-    if unresolved_count > 0:
-        print(f"{unresolved_count} unresolved thread(s) remaining.")
+    unresolved = [t for t in threads if not t.get("isResolved", False)]
+    unresolved_count = len(unresolved)
+
+    if unresolved_count == 0:
+        print("All threads resolved.")
+    else:
+        # Find the latest comment createdAt among unresolved threads
+        latest_time = None
+        for t in unresolved:
+            comments_nodes = (t.get("comments") or {}).get("nodes") or []
+            if comments_nodes:
+                ct = comments_nodes[0].get("createdAt")
+                if ct and (latest_time is None or ct > latest_time):
+                    latest_time = ct
+        if latest_time:
+            print(f"{unresolved_count} unresolved thread(s) remaining. Latest activity: {latest_time}")
+        else:
+            print(f"{unresolved_count} unresolved thread(s) remaining.")
 
 def action_unresolve(args):
     mutation = """
@@ -403,6 +543,14 @@ def main():
     # Subcommand: unresolve
     unresolve_parser = subparsers.add_parser("unresolve", help="Mark a review thread as unresolved.")
     unresolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to unresolve.")
+
+    # Subcommand: overview
+    overview_parser = subparsers.add_parser("overview", help="Show PR description, global comments, and inline review threads in one view.")
+    overview_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
+    overview_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
+    overview_parser.add_argument("--all", action="store_true", help="List all review comments, including resolved ones.")
+    overview_parser.add_argument("--path", type=str, default=None, help="Filter comments by file path (substring match).")
+    overview_parser.add_argument("--author", type=str, default=None, help="Filter comments by author username.")
     
     args = parser.parse_args()
     
@@ -414,6 +562,8 @@ def main():
         action_resolve(args)
     elif args.command == "unresolve":
         action_unresolve(args)
+    elif args.command == "overview":
+        action_overview(args)
 
 if __name__ == "__main__":
     main()

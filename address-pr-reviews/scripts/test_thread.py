@@ -238,12 +238,12 @@ class TestThreadHelper(unittest.TestCase):
         mock_get_pr.return_value = 42
 
         # First call: resolveReviewThread mutation
-        # Second call: query for unresolved threads count
+        # Second call: query for unresolved threads count with latest comment createdAt
         mock_run_graphql.side_effect = [
             {"data": {"resolveReviewThread": {"thread": {"id": "thread-1", "isResolved": True}}}},
             {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
-                {"id": "thread-2", "isResolved": False},
-                {"id": "thread-3", "isResolved": False}
+                {"id": "thread-2", "isResolved": False, "comments": {"nodes": [{"createdAt": "2026-07-17T12:00:00Z"}]}},
+                {"id": "thread-3", "isResolved": False, "comments": {"nodes": [{"createdAt": "2026-07-17T14:00:00Z"}]}}
             ]}}}}}
         ]
 
@@ -295,6 +295,76 @@ class TestThreadHelper(unittest.TestCase):
         second_call_args = mock_run_graphql.call_args_list[1]
         self.assertIn("resolveReviewThread", second_call_args[0][0])
         self.assertEqual(second_call_args[0][1], {"threadId": "thread-1"})
+    #endregion
+
+    #region Test cases for Action: Overview
+
+    @patch('thread.run_graphql')
+    @patch('thread.get_repo_owner_and_name')
+    def test_action_overview(self, mock_get_repo, mock_run_graphql):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+
+        mock_run_graphql.return_value = {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "body": "This is a PR description",
+                        "comments": {
+                            "nodes": [
+                                {
+                                    "id": "global-1",
+                                    "body": "Please also update the docs",
+                                    "author": {"login": "reviewer1"},
+                                    "createdAt": "2026-07-17T10:00:00Z"
+                                }
+                            ]
+                        },
+                        "reviewThreads": {
+                            "nodes": [
+                                {
+                                    "id": "thread-1",
+                                    "isResolved": False,
+                                    "path": "file1.py",
+                                    "startLine": 5,
+                                    "line": 10,
+                                    "comments": {
+                                        "nodes": [
+                                            {"id": "comment-1", "body": "Fix this bug", "author": {"login": "reviewer1"}, "createdAt": "2026-07-17T12:00:00Z"}
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+
+        args = MagicMock()
+        args.pr = 42
+        args.all = False
+        args.path = None
+        args.author = None
+        args.repo = None
+
+        with patch('sys.stdout') as mock_stdout:
+            thread.action_overview(args)
+
+            printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
+            printed_str = "".join(printed_calls)
+
+            # Check PR description is present
+            self.assertIn("=== PR Description ===", printed_str)
+            self.assertIn("This is a PR description", printed_str)
+
+            # Check global comments section
+            self.assertIn("=== PR Global Comments ===", printed_str)
+            self.assertIn("Please also update the docs", printed_str)
+
+            # Check inline review threads section
+            self.assertIn("=== Inline Review Threads ===", printed_str)
+            self.assertIn("File: file1.py:L5-L10", printed_str)
+
     #endregion
 
 if __name__ == "__main__":

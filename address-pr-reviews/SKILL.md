@@ -12,46 +12,41 @@ Use this skill when you need to address feedback from a Pull Request review. It 
 
 ### Step 1: List Unresolved Comments & PR Feedback
 
-To identify all feedback that needs to be addressed, you must look at both **inline review threads** and **global PR comments**:
-
-#### 1. Inline Review Threads
-Run the script at [thread.py](scripts/thread.py) to find comments tied to specific lines of code:
+To identify all feedback that needs to be addressed, use the unified overview command which surfaces both inline review threads and global PR body/comments in a single pass:
 
 ```bash
-python thread.py list
+python [thread.py](scripts/thread.py) overview
 ```
 
-This automatically searches for the PR corresponding to the current branch and lists all unresolved review comments.
+This automatically searches for the PR corresponding to the current branch and displays:
+- **PR Description** — the body text of the pull request
+- **PR Global Comments** — timeline comments not linked to specific lines
+- **Inline Review Threads** — review comments tied to specific lines of code
 
 *If you want to query a specific PR:*
 ```bash
-python thread.py list --pr <PR_NUMBER>
+python thread.py overview --pr <PR_NUMBER>
 ```
 
 *If you want to query a specific repository and PR:*
 ```bash
-python thread.py list --repo <OWNER/REPO> --pr <PR_NUMBER>
+python thread.py overview --repo <OWNER/REPO> --pr <PR_NUMBER>
 ```
 
 *To filter comments by file path (substring match):*
 ```bash
-python thread.py list --path <file_path>
+python thread.py overview --path <file_path>
 ```
 
 *To filter comments by comment author:*
 ```bash
-python thread.py list --author <username>
+python thread.py overview --author <username>
 ```
 
-
-#### 2. Global PR Description & Comments
-Review feedback may also be posted as general description updates or comments on the PR timeline. Retrieve these by running:
-
+If you only need inline review threads, you can still use:
 ```bash
-gh pr view [<PR_NUMBER>] --comments
+python thread.py list
 ```
-
-Carefully examine the PR body text and the timeline comments for any instructions or requested changes not linked to specific lines.
 
 ### Step 2: Implement Changes
 
