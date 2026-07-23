@@ -22,8 +22,8 @@ Take the first `ready-for-agent` issue in listing order. **One issue only** — 
 
 Read the full body and comments. Comments often carry the actual spec — the body is authoritative when they conflict.
 
-- **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment stating what's missing. Do not ask the user. Stash any partial work, jump to step 8.
-- **Blocked?** Skip if the issue depends on another open issue. Jump to step 8.
+- **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment stating what's missing. Do not ask the user. Stash any partial work, jump to step 7.
+- **Blocked?** Skip if the issue depends on another open issue. Jump to step 7.
 - **Ready?** Proceed.
 
 ### 4. Implement via subagent
@@ -53,7 +53,9 @@ If verification fails:
 
 Stage all changes and commit. Use conventional commit format with `Closes #N`. Scope matches the issue's feature area.
 
-### 7. Go to step 2
+### 7. Remove label and loop
+
+Remove `ready-for-agent` from this issue (unless already closed by commit). This prevents the next `limit: 1` query from re-picking the same issue. Go to step 2.
 
 ### 8. Final pass
 
