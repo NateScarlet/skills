@@ -46,6 +46,7 @@ Run the full check command on the entire diff — changes in one issue can break
 Run the `code-review` skill against changes made by this subagent.
 
 If verification fails:
+
 - Prefer fixing the errors and committing them using `git commit --fixup <commit-hash>`.
 - Alternatively, if the current work is too broken or hard to rescue, you may stash the subagent's work (to discard it) and re-dispatch with the error output added to the prompt.
 
@@ -62,11 +63,13 @@ Remove `ready-for-agent` from this issue (unless already closed by commit). This
 After all issues are done, run the full suite once more. Run the `code-review` skill against the initial state (commit before the first issue) to catch cross-cutting errors the per-issue verification missed.
 
 If the final `code-review` discovers any issues:
+
 1. Fix the issues.
 2. Commit the fixes using `git commit --fixup <commit-hash>` (targeting the commit where the issue was introduced).
 3. Run `code-review` again.
 4. Repeat this loop until no more issues are found.
-5. Once clean, run `git rebase -i --autosquash <base-commit>` (using the commit before the first issue as base) to clean up and organize the commit history.
+
+Leave history untouched, do not rebase without user directive.
 
 ## Pitfalls
 
