@@ -42,7 +42,7 @@ Use the `implement` skill for the prompting structure.
 
 Run the full check command on the entire diff — changes in one issue can break unrelated tests.
 
-Run the `code-review` skill against changes made by this subagent.
+Run the `code-review` skill against changes made by this subagent. **Must get the `code-review` report and act on it before continuing. Do not apply common review standards yourself — rely solely on the `code-review` skill's output.**
 
 If verification fails:
 
