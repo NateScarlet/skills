@@ -32,7 +32,6 @@ Dispatch to a single `general` subagent for this one issue. Include:
 
 - Issue body + all comments verbatim
 - Relevant file tree and coding standards
-- "DO NOT ask me any questions. Make reasonable assumptions from existing code patterns. Implement completely."
 - The project's verification command
 
 Use the `implement` skill for the prompting structure.
