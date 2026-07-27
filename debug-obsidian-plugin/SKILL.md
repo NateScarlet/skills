@@ -10,7 +10,6 @@ Starts an **isolated** Obsidian instance so the main session is untouched.
 
 ## Prerequisites
 
-- `obsidian` CLI available in PATH
 - Plugin project directory with built `main.js` and `manifest.json`
 - `agent-browser` installed
 
@@ -25,11 +24,13 @@ scripts/reload.ps1               # 构建后热重载
 scripts/stop.ps1                 # 停止实例
 ```
 
-调试中用 `--cdp` 而非 `connect`：
+启动后 `window.debug` 已被注入，通过 `agent-browser` eval 交互：
 
 ```
+agent-browser --cdp 9222 eval "debug.listCommands()"
+agent-browser --cdp 9222 eval "debug.listCommands('echo')"
+agent-browser --cdp 9222 eval "debug.execCommand('test-plugin:hello')"
 agent-browser --cdp 9222 snapshot -i
-agent-browser --cdp 9222 eval "<js>"
 ```
 
 主 session 调试见 [main-session.md](main-session.md)。

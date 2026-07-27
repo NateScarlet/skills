@@ -1,7 +1,7 @@
 param(
     [string]$PluginPath = (Get-Location),
 
-    [string]$StateDir = (Join-Path (Get-Location) ".scratch\obsidian-test"),
+    [string]$StateDir,
 
     [int]$Port = 9222,
 
@@ -20,10 +20,10 @@ function Read-Manifest {
 # ── Pre-checks ──
 
 $PluginId = Read-Manifest $PluginPath
+if (-not $StateDir) { $StateDir = Join-Path (Get-Location) ".scratch\obsidian-$PluginId" }
 
-$cliPath = (Get-Command obsidian -ErrorAction Stop).Source
-$obsidianExe = Join-Path (Split-Path $cliPath -Parent) "Obsidian.exe"
-if (-not (Test-Path $obsidianExe)) { throw "Obsidian.exe not found at $obsidianExe" }
+$obsidianExe = "$env:LOCALAPPDATA\Programs\Obsidian\Obsidian.exe"
+if (-not (Test-Path $obsidianExe)) { throw "Obsidian.exe not found at $obsidianExe. Install Obsidian or update the path." }
 
 # ── Bootstrap (if vault doesn't exist) ──
 
@@ -147,15 +147,16 @@ if ($pipe) { $pipe.Dispose(); Write-Host "Released CLI pipe." }
 
 # ── Close non-vault pages ──
 
-$targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json"
-$targets | Where-Object { $_.type -eq "page" -and $_.url -notmatch "index\.html$" } | ForEach-Object {
-    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/close/$($_.id)" -Method POST -ErrorAction SilentlyContinue
-}
-
-# ── Find vault page ──
+# ── Find vault page (also closes non-vault pages) ──
 
 for ($i = 0; $i -lt 20; $i++) {
-    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json"
+    try { $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json" } catch { Start-Sleep -Seconds 1; continue }
+
+    # close non-vault pages
+    $targets | Where-Object { $_.type -eq "page" -and $_.url -notmatch "index\.html$" } | ForEach-Object {
+        $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/close/$($_.id)" -Method POST -ErrorAction SilentlyContinue
+    }
+
     $script:vaultTarget = $targets | Where-Object { $_.url -match "index\.html$" } | Select-Object -First 1
     if ($vaultTarget) { break }
     Start-Sleep -Seconds 1
@@ -166,47 +167,9 @@ if (-not $vaultTarget) { throw "Vault page (index.html) not found in CDP targets
 
 Write-Host "Setting up vault..."
 
-$evalResult = agent-browser --cdp $Port eval ('
-(async()=>{
-  var id = "' + $PluginId + '"
-
-  for(var i=0;i<40;i++){if(window.app)break;await new Promise(function(r){setTimeout(r,200)})}
-  if(!window.app) return "error: app not available"
-
-  if(app.plugins && app.plugins.plugins && app.plugins.plugins[id]){
-    return "already_loaded"
-  }
-
-  for(var i=0;i<20;i++){
-    var btns = document.querySelectorAll("button")
-    for(var j=0;j<btns.length;j++){
-      if(btns[j].textContent.indexOf("信任")>=0){ btns[j].click(); i=99; break }
-    }
-    if(i<99) await new Promise(function(r){setTimeout(r,200)})
-  }
-
-  for(var i=0;i<40;i++){if(window.app)break;await new Promise(function(r){setTimeout(r,200)})}
-
-  try {
-    await app.plugins.enablePlugin(id)
-  } catch(e) { return "error: enablePlugin threw - " + e.message }
-  if(!app.plugins.plugins[id]) return "error: enablePlugin returned but plugin not in list"
-
-  await new Promise(function(r){setTimeout(r,500)})
-  var notices = document.querySelector(".notice-container")
-  if(notices && notices.textContent.indexOf("Plugin failure")>=0) {
-    var msg = document.querySelector(".notice")
-    return "error: plugin load failed - " + (msg ? msg.textContent : "unknown")
-  }
-
-  return "ok"
-})()
-')
-
-switch ($evalResult.Trim('"')) {
-    "ok"             { Write-Host "  Plugin enabled." }
-    "already_loaded" { Write-Host "  Plugin already loaded, skipped setup." }
-    default          { throw "Setup failed: $evalResult" }
-}
+$js = (Get-Content (Join-Path $PSScriptRoot "debug.js") -Raw) -replace "PLUGIN_ID", "'$PluginId'"
+$result = agent-browser --cdp $Port eval $js
+if ($result.Trim('"') -ne "ok") { throw "Setup failed: $result" }
+Write-Host "  Plugin enabled."
 
 Write-Host "`nReady. Connect with: agent-browser --cdp $Port"

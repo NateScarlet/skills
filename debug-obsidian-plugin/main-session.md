@@ -1,46 +1,28 @@
 # 主 Session 调试
 
-直接使用用户当前的 Obsidian 主 session，**不启动隔离实例**。适用于快速验证插件变更，无需等待隔离实例启动。
+通过 `obsidian` CLI 直接操作当前主 session，**不启动隔离实例**。适用于在真实环境和数据中检查插件行为。
 
 ## 前置条件
 
 - Obsidian 主 session 正在运行
 - 插件已安装到用户 vault 的 `.obsidian/plugins/<id>/`
 
-## 工作流
-
-### 1. 构建
+## 常用命令
 
 ```bash
-cd <plugin-project> && npm run build
+obsidian plugin:reload id=<id>            # 重载插件
+obsidian dev:cdp method=Runtime.evaluate params={"expression":"1+1"}   # 执行 JS
+obsidian dev:console                       # 查看控制台
 ```
 
-### 2. 重载
+## 何时使用
 
-```
-obsidian plugin:reload id=<id>
-```
+- 需要在完整 vault 数据和其他插件的交互环境中观察插件行为
+- 只需查看而非频繁修改代码
+- 隔离实例无法复现的问题
 
-### 3. 验证
+## 何时不用
 
-```
-obsidian dev:cdp method=Runtime.evaluate params={"expression":"app.plugins.plugins['<id>']"}
-obsidian dev:console
-obsidian dev:dom selector=.my-plugin-element
-```
-
-或通过 agent-browser 接入主 session 的 UI：
-
-```bash
-# 先确认主 session 的 CDP 端口（需带 --remote-debugging-port 启动）
-agent-browser --cdp <port> snapshot -i
-```
-
-## 与隔离实例对比
-
-| 维度 | 主 session | 隔离实例 |
-|------|-----------|---------|
-| 启动时间 | 无需等待 | 需 10-15s |
-| 插件重载 | `obsidian plugin:reload` | `scripts/reload.ps1` |
-| CDP 端口 | 需手动指定 | 固定 9222 |
-| 用户工作流 | 可能被干扰 | 完全隔离 |
+- 频繁构建和重载的迭代开发（用隔离实例，只加载单个插件更快）
+- 需要反复重启调试（隔离实例不会干扰主 session）
+- 需要固定 CDP 端口的工具链集成（隔离实例端口固定 9222）

@@ -1,8 +1,16 @@
 param(
-    [string]$StateDir = (Join-Path (Get-Location) ".scratch\obsidian-test")
+    [string]$PluginPath = (Get-Location),
+
+    [string]$StateDir
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $StateDir) {
+    $manifestPath = Join-Path (Resolve-Path $PluginPath) "manifest.json"
+    $Id = (Get-Content $manifestPath -Raw | ConvertFrom-Json).id
+    $StateDir = Join-Path (Get-Location) ".scratch\obsidian-$Id"
+}
 
 $pidFile = Join-Path $StateDir "instance.pid"
 if (-not (Test-Path $pidFile)) {
