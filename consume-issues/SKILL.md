@@ -8,6 +8,14 @@ disable-model-invocation: true
 
 Unattended **treadmill** through all `ready-for-agent` issues in a repo: for each, either finish it or flag it **needs-info** and advance. Zero questions back.
 
+Every comment posted to the issue while consuming **must** open with a `>` disclaimer stating the problem belongs to the AI implementer, not the account owner — the reply goes out under the account, so it must be clear that the account owner did not run into it. Write the disclaimer in the language of the issue body. English template:
+
+```
+> *AI-generated comment — not from account owner.*
+```
+
+Follow it with the actual content in plain text.
+
 ## Steps
 
 ### 1. Identify the queue
