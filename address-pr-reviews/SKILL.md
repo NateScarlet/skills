@@ -15,7 +15,7 @@ Use this skill when you need to address feedback from a Pull Request review. It 
 To identify all feedback that needs to be addressed, use the unified overview command which surfaces both inline review threads and global PR body/comments in a single pass:
 
 ```bash
-python [thread.py](scripts/thread.py) overview
+python [review.py](scripts/review.py) overview
 ```
 
 This automatically searches for the PR corresponding to the current branch and displays:
@@ -25,27 +25,27 @@ This automatically searches for the PR corresponding to the current branch and d
 
 *If you want to query a specific PR:*
 ```bash
-python thread.py overview --pr <PR_NUMBER>
+python review.py overview --pr <PR_NUMBER>
 ```
 
 *If you want to query a specific repository and PR:*
 ```bash
-python thread.py overview --repo <OWNER/REPO> --pr <PR_NUMBER>
+python review.py overview --repo <OWNER/REPO> --pr <PR_NUMBER>
 ```
 
 *To filter comments by file path (substring match):*
 ```bash
-python thread.py overview --path <file_path>
+python review.py overview --path <file_path>
 ```
 
 *To filter comments by comment author:*
 ```bash
-python thread.py overview --author <username>
+python review.py overview --author <username>
 ```
 
 If you only need inline review threads, you can still use:
 ```bash
-python thread.py list
+python review.py list
 ```
 
 ### Step 2: Implement Changes
@@ -69,14 +69,14 @@ Once you have successfully implemented a fix:
 #### 1. For Inline Review Threads
 - **Resolve the thread** to mark it as resolved on GitHub. You can optionally reply to the thread at the same time using the `-m` (or `--message`) argument (recommended):
   ```bash
-  python thread.py resolve <thread_id> -m "Addressed in commit xxxxx."
+  python review.py resolve <thread_id> -m "Addressed in commit xxxxx."
   ```
 - *Alternatively, reply and resolve separately if needed:*
   ```bash
-  python thread.py reply <thread_id> "Addressed in commit xxxxx."
-  python thread.py resolve <thread_id>
+  python review.py reply <thread_id> "Addressed in commit xxxxx."
+  python review.py resolve <thread_id>
   ```
-  *(If you made a mistake, you can unresolve it via: `python thread.py unresolve <thread_id>`)*
+  *(If you made a mistake, you can unresolve it via: `python review.py unresolve <thread_id>`)*
 
 #### 2. Batch Resolve via a Todo File
 
@@ -88,19 +88,20 @@ Addressed in commit 8a1b2c3.
 
 Refactored the loop to avoid the off-by-one error.
 ---
-resolve PRRT_def456
-Done.
+comment PRRT_def456
+Thanks for the suggestion, I'll take a closer look.
 ---
 unresolve PRRT_ghi789
 ```
 
 - `resolve <thread_id>` — optionally followed by a multiline reply message. With a message, the thread is replied to first, then resolved.
+- `comment <thread_id>` — followed by a reply message. Replies to the thread only, without resolving it. Useful for asking clarifications while leaving the thread open.
 - `unresolve <thread_id>` — marks the thread as unresolved.
 
 Apply the todo file:
 
 ```bash
-python thread.py apply <todo_file_path>
+python review.py apply <todo_file_path>
 ```
 
 - All blocks are batched into a single GraphQL request.

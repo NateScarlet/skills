@@ -184,8 +184,8 @@ def parse_todo_file(todo_file_path):
     Parses a markdown todo file divided by --- blocks.
     Format of a block:
       <action> <thread_id>
-      [multiline reply message if action is resolve]
-    Actions: resolve (reply then resolve if message given), unresolve.
+      [multiline reply message if action is resolve or comment]
+    Actions: resolve (reply then resolve if message given), comment (reply only), unresolve.
     """
     if not os.path.exists(todo_file_path):
         sys.stderr.write(f"Error: Todo file '{todo_file_path}' does not exist.\n")
@@ -200,7 +200,7 @@ def parse_todo_file(todo_file_path):
 
     blocks = re.split(r'\n\s*(?<!\\)---\s*\n', content)
 
-    valid_actions = {'resolve', 'unresolve'}
+    valid_actions = {'resolve', 'comment', 'unresolve'}
 
     plan = []
     for block in blocks:
@@ -225,7 +225,7 @@ def parse_todo_file(todo_file_path):
             sys.exit(1)
 
         message = None
-        if action == 'resolve':
+        if action in ('resolve', 'comment'):
             first_line_idx = -1
             for idx, r_line in enumerate(raw_lines):
                 if r_line.strip() == lines[0]:
@@ -235,6 +235,10 @@ def parse_todo_file(todo_file_path):
                 msg = "\n".join(raw_lines[first_line_idx + 1:]).strip()
                 if msg:
                     message = re.sub(r'(?m)^\\---$', '---', msg)
+
+        if action == 'comment' and not message:
+            sys.stderr.write(f"Error: 'comment' action requires a reply message:\n{block}\n")
+            sys.exit(1)
 
         plan.append({"action": action, "thread_id": thread_id, "message": message})
 
@@ -585,7 +589,7 @@ def _normalize_message(message):
     return message
 
 def action_apply(args):
-    """Apply a todo file: batch resolve/unresolve threads in a single GraphQL request."""
+    """Apply a todo file: batch comment/resolve/unresolve review threads in a single GraphQL request."""
     owner, repo = get_repo_owner_and_name(args)
     pr_number = args.pr if args.pr is not None else get_pr_number()
 
@@ -608,6 +612,19 @@ def action_apply(args):
                 + "    thread {\n"
                 + "      id\n"
                 + "      isResolved\n"
+                + "    }\n"
+                + "  }\n"
+            )
+            continue
+
+        if item["action"] == "comment":
+            body_var = f"body{i}"
+            variables[body_var] = _normalize_message(item["message"])
+            mutations.append(
+                "  comment_" + str(i) + ": addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $"
+                + tid_var + ", body: $" + body_var + " }) {\n"
+                + "    comment {\n"
+                + "      id\n"
                 + "    }\n"
                 + "  }\n"
             )
@@ -649,6 +666,9 @@ def action_apply(args):
         if item["action"] == "unresolve":
             ok = data.get(f"unresolve_{i}") is not None
             verb = "unresolved"
+        elif item["action"] == "comment":
+            ok = data.get(f"comment_{i}") is not None
+            verb = "commented on"
         else:
             ok = data.get(f"resolve_{i}") is not None
             verb = "resolved"

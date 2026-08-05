@@ -5,31 +5,31 @@ import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
-# Add current directory to path to import thread.py
+# Add current directory to path to import review.py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import thread
+import review
 
 class TestThreadHelper(unittest.TestCase):
 
     #region Test cases for Git metadata detection
 
-    @patch('thread.run_cmd')
+    @patch('review.run_cmd')
     def test_get_repo_owner_and_name_success(self, mock_run_cmd):
         # Mock successful gh repo view execution
         mock_run_cmd.return_value = '{"name":"skills","owner":{"id":"123","login":"NateScarlet"}}'
         
-        owner, name = thread.get_repo_owner_and_name()
+        owner, name = review.get_repo_owner_and_name()
         
         self.assertEqual(owner, "NateScarlet")
         self.assertEqual(name, "skills")
         mock_run_cmd.assert_called_once_with(["gh", "repo", "view", "--json", "owner,name"])
 
-    @patch('thread.run_cmd')
+    @patch('review.run_cmd')
     def test_get_pr_number_success(self, mock_run_cmd):
         # Mock successful gh pr view execution
         mock_run_cmd.return_value = '{"number": 42}'
         
-        pr_number = thread.get_pr_number()
+        pr_number = review.get_pr_number()
         
         self.assertEqual(pr_number, 42)
         mock_run_cmd.assert_called_once_with(["gh", "pr", "view", "--json", "number"])
@@ -38,8 +38,8 @@ class TestThreadHelper(unittest.TestCase):
 
     #region Test cases for Action: List
 
-    @patch('thread.run_graphql')
-    @patch('thread.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
     def test_action_list_unresolved(self, mock_get_repo, mock_run_graphql):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         
@@ -100,7 +100,7 @@ class TestThreadHelper(unittest.TestCase):
         args.repo = None
 
         with patch('sys.stdout') as mock_stdout:
-            thread.action_list(args)
+            review.action_list(args)
             
             # Should print only the unresolved thread (args.all=False, resolved thread-2 filtered out)
             printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
@@ -111,8 +111,8 @@ class TestThreadHelper(unittest.TestCase):
             self.assertIn("File: file1.py:L5-L10", printed_str)
             self.assertIn("[Assistant]: Fix this bug please", printed_str)
 
-    @patch('thread.run_graphql')
-    @patch('thread.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
     def test_action_list_text_output(self, mock_get_repo, mock_run_graphql):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_run_graphql.return_value = {
@@ -205,7 +205,7 @@ class TestThreadHelper(unittest.TestCase):
         args.repo = None
 
         with patch('sys.stdout') as mock_stdout:
-            thread.action_list(args)
+            review.action_list(args)
             
             # Extract all printed strings
             printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
@@ -226,9 +226,9 @@ class TestThreadHelper(unittest.TestCase):
     #endregion
 
     #region Test cases for Action: Resolve
-    @patch('thread.get_pr_number')
-    @patch('thread.get_repo_owner_and_name')
-    @patch('thread.run_graphql')
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
     def test_action_resolve_without_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
@@ -249,7 +249,7 @@ class TestThreadHelper(unittest.TestCase):
         args.pr = None
         args.repo = None
 
-        thread.action_resolve(args)
+        review.action_resolve(args)
 
         # Should call resolveReviewThread and then query unresolved threads
         self.assertEqual(mock_run_graphql.call_count, 2)
@@ -257,9 +257,9 @@ class TestThreadHelper(unittest.TestCase):
         self.assertIn("resolveReviewThread", called_query)
         self.assertEqual(mock_run_graphql.call_args_list[0][0][1], {"threadId": "thread-1"})
 
-    @patch('thread.get_pr_number')
-    @patch('thread.get_repo_owner_and_name')
-    @patch('thread.run_graphql')
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
     def test_action_resolve_with_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
@@ -277,7 +277,7 @@ class TestThreadHelper(unittest.TestCase):
         args.pr = None
         args.repo = None
 
-        thread.action_resolve(args)
+        review.action_resolve(args)
 
         # Should call addPullRequestReviewThreadReply, then resolveReviewThread, then query unresolved
         self.assertEqual(mock_run_graphql.call_count, 3)
@@ -295,8 +295,8 @@ class TestThreadHelper(unittest.TestCase):
 
     #region Test cases for Action: Overview
 
-    @patch('thread.run_graphql')
-    @patch('thread.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
     def test_action_overview(self, mock_get_repo, mock_run_graphql):
         mock_get_repo.return_value = ("NateScarlet", "skills")
 
@@ -344,7 +344,7 @@ class TestThreadHelper(unittest.TestCase):
         args.repo = None
 
         with patch('sys.stdout') as mock_stdout:
-            thread.action_overview(args)
+            review.action_overview(args)
 
             printed_calls = [call[0][0] for call in mock_stdout.write.call_args_list]
             printed_str = "".join(printed_calls)
@@ -384,7 +384,7 @@ class TestThreadHelper(unittest.TestCase):
             "resolve PRRT_ghi789\n"
         )
         path = self._write_todo(todo)
-        plan = thread.parse_todo_file(path)
+        plan = review.parse_todo_file(path)
 
         self.assertEqual(len(plan), 3)
         self.assertEqual(plan[0]["action"], "resolve")
@@ -400,36 +400,59 @@ class TestThreadHelper(unittest.TestCase):
     def test_parse_todo_file_escaped_separator(self):
         todo = "resolve PRRT_1\nline1\n\\---\nline2\n"
         path = self._write_todo(todo)
-        plan = thread.parse_todo_file(path)
+        plan = review.parse_todo_file(path)
 
         self.assertEqual(len(plan), 1)
         self.assertEqual(plan[0]["message"], "line1\n---\nline2")
 
+    def test_parse_todo_file_comment(self):
+        todo = (
+            "comment PRRT_abc123\n"
+            "Thanks for the feedback, will fix.\n"
+            "---\n"
+            "resolve PRRT_def456\n"
+        )
+        path = self._write_todo(todo)
+        plan = review.parse_todo_file(path)
+
+        self.assertEqual(len(plan), 2)
+        self.assertEqual(plan[0]["action"], "comment")
+        self.assertEqual(plan[0]["thread_id"], "PRRT_abc123")
+        self.assertEqual(plan[0]["message"], "Thanks for the feedback, will fix.")
+        self.assertEqual(plan[1]["action"], "resolve")
+
+    def test_parse_todo_file_comment_without_message_exits(self):
+        todo = "comment PRRT_1\n"
+        path = self._write_todo(todo)
+        with self.assertRaises(SystemExit):
+            review.parse_todo_file(path)
+
     def test_parse_todo_file_missing_file(self):
         with self.assertRaises(SystemExit):
-            thread.parse_todo_file(os.path.join(tempfile.gettempdir(), "does_not_exist_xyz.md"))
+            review.parse_todo_file(os.path.join(tempfile.gettempdir(), "does_not_exist_xyz.md"))
 
     def test_parse_todo_file_unknown_action(self):
         todo = "invalid PRRT_1\n"
         path = self._write_todo(todo)
         with self.assertRaises(SystemExit):
-            thread.parse_todo_file(path)
+            review.parse_todo_file(path)
 
     #endregion
 
     #region Test cases for Action: Apply
 
-    @patch('thread.get_pr_number')
-    @patch('thread.get_repo_owner_and_name')
-    @patch('thread.run_graphql')
-    @patch('thread.parse_todo_file')
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.parse_todo_file')
     def test_action_apply_batches_mutation(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
         mock_parse.return_value = [
             {"action": "resolve", "thread_id": "thread-1", "message": "Fixed"},
             {"action": "unresolve", "thread_id": "thread-2", "message": None},
-            {"action": "resolve", "thread_id": "thread-3", "message": None},
+            {"action": "comment", "thread_id": "thread-3", "message": "Noted"},
+            {"action": "resolve", "thread_id": "thread-4", "message": None},
         ]
         # First call: batched mutation; second call: remaining summary query
         mock_run_graphql.side_effect = [
@@ -437,7 +460,8 @@ class TestThreadHelper(unittest.TestCase):
                 "reply_0": {"comment": {"id": "c1"}},
                 "resolve_0": {"thread": {"id": "thread-1", "isResolved": True}},
                 "unresolve_1": {"thread": {"id": "thread-2", "isResolved": False}},
-                "resolve_2": {"thread": {"id": "thread-3", "isResolved": True}},
+                "comment_2": {"comment": {"id": "c2"}},
+                "resolve_3": {"thread": {"id": "thread-4", "isResolved": True}},
             }},
             {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
         ]
@@ -447,7 +471,7 @@ class TestThreadHelper(unittest.TestCase):
         args.pr = None
         args.repo = None
 
-        thread.action_apply(args)
+        review.action_apply(args)
 
         # Batched mutation is a single GraphQL call containing all aliases
         self.assertEqual(mock_run_graphql.call_count, 2)
@@ -455,17 +479,20 @@ class TestThreadHelper(unittest.TestCase):
         self.assertIn("reply_0", mutation)
         self.assertIn("resolve_0", mutation)
         self.assertIn("unresolve_1", mutation)
-        self.assertIn("resolve_2", mutation)
+        self.assertIn("comment_2", mutation)
+        self.assertNotIn("resolve_2", mutation)
+        self.assertIn("resolve_3", mutation)
         self.assertIn("addPullRequestReviewThreadReply", mutation)
         self.assertIn("resolveReviewThread", mutation)
         self.assertIn("unresolveReviewThread", mutation)
         self.assertEqual(variables["body0"], "🤖 Fixed")
-        self.assertEqual(variables["tid2"], "thread-3")
+        self.assertEqual(variables["body2"], "🤖 Noted")
+        self.assertEqual(variables["tid3"], "thread-4")
 
-    @patch('thread.get_pr_number')
-    @patch('thread.get_repo_owner_and_name')
-    @patch('thread.run_graphql')
-    @patch('thread.parse_todo_file')
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.parse_todo_file')
     def test_action_apply_empty_plan_exits(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_parse.return_value = []
@@ -475,7 +502,7 @@ class TestThreadHelper(unittest.TestCase):
         args.repo = None
 
         with self.assertRaises(SystemExit):
-            thread.action_apply(args)
+            review.action_apply(args)
         mock_run_graphql.assert_not_called()
 
     #endregion
