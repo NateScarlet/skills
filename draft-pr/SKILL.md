@@ -73,3 +73,8 @@ If `git checkout -b` fails because the branch already exists:
 1. Report the existing branch name and PR number (if any).
 2. Offer to switch to it: `git checkout <branch-name>`.
 3. Do not force-create or delete anything without confirmation.
+
+   Why: force-creating overwrites an existing branch or PR that may carry comments, reviews, or CI state; deleting removes unmerged work. Both are destructive and irreversible — the user must choose.
+
+   - ✅ Report the existing branch/PR and offer to switch to it.
+   - ❌ Use `git branch -f` or force-push to silently take over an existing PR.

@@ -31,6 +31,11 @@ Take the first `ready-for-agent` issue in listing order. **One issue only** — 
 Read the full body and comments. Comments often carry the actual spec — the body is authoritative when they conflict.
 
 - **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment stating what's missing. Do not ask the user. Stash any partial work, jump to step 7.
+
+  Why: this is an unattended treadmill — zero questions back. Asking the user stalls the whole queue on one issue; flagging `needs-info` keeps it moving and gives the owner something actionable to answer on their own time.
+
+  - ✅ Add `needs-info`, comment what's missing, stash partial work, advance to step 7.
+  - ❌ Stop and ask the user for clarification before proceeding.
 - **Blocked?** Skip if the issue depends on another open issue. Jump to step 7.
 - **Ready?** Proceed.
 
@@ -50,7 +55,12 @@ Use the `implement` skill for the prompting structure.
 
 Run the full check command on the entire diff — changes in one issue can break unrelated tests.
 
-Run the `code-review` skill against changes made by this subagent. **Must get the `code-review` report and act on it before continuing. Do not apply common review standards yourself — rely solely on the `code-review` skill's output.**
+Run the `code-review` skill against changes made by this subagent. **Must get the `code-review` report and act on it before continuing.**
+
+Why: the `code-review` skill is the single source of truth for how this repo's changes get reviewed — its own skill doc defines the procedure. Substituting your own quick judgement skips that procedure entirely.
+
+- ✅ Run `code-review`, read the report, act on every finding before continuing.
+- ❌ Skim the diff yourself, judge it "fine", and move on without the skill's report.
 
 If verification fails:
 
@@ -83,4 +93,4 @@ Leave history untouched, do not rebase without user directive.
 - **Agent context bleed**. A subagent that edits file A for its issue leaves a stale mental model for the next issue touching file A. Mitigation: commit after every issue so each subagent starts fresh.
 - **Spec drift**. Triage tools may append AI-generated summaries that approximate the spec but add requirements the author never accepted. The issue body is the spec; comments are advisory.
 - **Silent dependencies**. When an issue cites a dependency that failed verification, downstream issues compile but the feature is half-wired. Mitigation: note failed issues as a comment, keep them open; skip downstream issues that name them.
-- **Cross-cutting blindspots**. Per-issue verification misses errors that span multiple commits. The final code review reads the full diff holistically — the only place such errors surface. Do not skip it.
+- **Cross-cutting blindspots**. Per-issue verification misses errors that span multiple commits — the final `code-review` pass is the only place they surface. Do not skip it.

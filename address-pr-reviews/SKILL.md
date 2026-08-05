@@ -54,6 +54,11 @@ For each active review thread:
 1. Locate the file and line number indicated in the output.
 2. Read the discussion content to understand the request.
 3. **If the feedback is unclear or ambiguous**: Do not guess or make arbitrary modifications. Instead, immediately reply to the thread with your specific questions/clarifications, and **skip** it for now to proceed with other threads.
+
+   Why: a guessed fix addresses a problem the reviewer may not have meant, wasting a full re-review round-trip. Asking first is cheaper than guessing wrong.
+
+   - ✅ Reply with a targeted question and skip the thread for now.
+   - ❌ Guess what the comment "probably" means and push a fix on that assumption.
 4. Edit the code to fix the issue.
 5. Verify your changes (e.g. run unit tests or project check commands).
 
@@ -110,9 +115,19 @@ Global comments do not support "resolution" states, so replying is sufficient.
 
 ### Step 4: Self-Review Locally with the code-review Skill
 
-Run the `code-review` skill against your changes before committing. **You must get the `code-review` report and act on it before committing. Do not apply common review standards yourself — rely solely on the `code-review` skill's output.**
+Run the `code-review` skill against your changes before committing. **You must get the `code-review` report and act on it before committing.**
+
+Why: the `code-review` skill is the single source of truth for how this repo's changes get reviewed — its own skill doc defines the procedure. Substituting your own quick judgement skips that procedure entirely.
+
+- ✅ Run `code-review`, read the report, act on every finding before committing.
+- ❌ Glance at the diff, decide it's fine, and commit without the skill's report.
 
 - Pin the fixed point to the PR's target (base) branch, e.g. `origin/<base-branch>` — always use the target branch, never ask the user.
+
+  Why: the target branch is derivable from the PR itself; asking the user adds an unnecessary round-trip to an already automated step.
+
+  - ✅ Read the base branch from the PR and pin to it.
+  - ❌ Ask "which branch should I diff against?" when the PR already states it.
 - The diff is `git diff <target-branch>...HEAD`; the Spec axis should reference the PR's spec or the review feedback you were addressing.
 - If the report surfaces findings: fix them, re-run the project's verification, then run `code-review` again.
 - Repeat until the `code-review` report finds nothing.
