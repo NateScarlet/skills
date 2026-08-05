@@ -108,6 +108,18 @@ gh pr comment [<PR_NUMBER>] --body "Fixed the issue by..."
 ```
 Global comments do not support "resolution" states, so replying is sufficient.
 
-### Step 4: Commit and Push
+### Step 4: Self-Review Locally with the code-review Skill
+
+Before committing, run the `code-review` skill on your changes to catch issues early. Use the PR base branch (or the branch you were reviewing against) as the fixed point so the diff covers exactly what you changed:
+
+```bash
+git diff origin/<base-branch>...HEAD
+```
+
+1. Load the `code-review` skill and pin the fixed point to the PR's target (base) branch — always use the target branch, never ask the user.
+2. Have it review the diff along both axes (Standards and Spec) and address any findings it reports by editing the code.
+3. If the review surfaces problems, fix them, re-verify (run tests / check commands again), and optionally re-run the review before committing.
+
+### Step 5: Commit and Push
 
 Stage all your resolved changes and commit them using the project's conventional commit format (e.g., `fix(scope): address review feedback`). Push to your remote branch to trigger CI checks.
