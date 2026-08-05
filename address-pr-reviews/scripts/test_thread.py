@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import sys
 import os
+import tempfile
 import unittest
 from unittest.mock import patch, MagicMock
 
@@ -359,6 +360,123 @@ class TestThreadHelper(unittest.TestCase):
             # Check inline review threads section
             self.assertIn("=== Inline Review Threads ===", printed_str)
             self.assertIn("File: file1.py:L5-L10", printed_str)
+
+    #endregion
+
+    #region Test cases for Todo File Parsing
+
+    def _write_todo(self, content):
+        fd, path = tempfile.mkstemp(suffix=".md", text=True)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(content)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_parse_todo_file_basic(self):
+        todo = (
+            "resolve PRRT_abc123\n"
+            "Addressed in commit 8a1b2c3.\n"
+            "\n"
+            "Refactored the loop.\n"
+            "---\n"
+            "unresolve PRRT_def456\n"
+            "---\n"
+            "resolve PRRT_ghi789\n"
+        )
+        path = self._write_todo(todo)
+        plan = thread.parse_todo_file(path)
+
+        self.assertEqual(len(plan), 3)
+        self.assertEqual(plan[0]["action"], "resolve")
+        self.assertEqual(plan[0]["thread_id"], "PRRT_abc123")
+        self.assertEqual(plan[0]["message"], "Addressed in commit 8a1b2c3.\n\nRefactored the loop.")
+        self.assertEqual(plan[1]["action"], "unresolve")
+        self.assertEqual(plan[1]["thread_id"], "PRRT_def456")
+        self.assertIsNone(plan[1]["message"])
+        self.assertEqual(plan[2]["action"], "resolve")
+        self.assertEqual(plan[2]["thread_id"], "PRRT_ghi789")
+        self.assertIsNone(plan[2]["message"])
+
+    def test_parse_todo_file_escaped_separator(self):
+        todo = "resolve PRRT_1\nline1\n\\---\nline2\n"
+        path = self._write_todo(todo)
+        plan = thread.parse_todo_file(path)
+
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0]["message"], "line1\n---\nline2")
+
+    def test_parse_todo_file_missing_file(self):
+        with self.assertRaises(SystemExit):
+            thread.parse_todo_file(os.path.join(tempfile.gettempdir(), "does_not_exist_xyz.md"))
+
+    def test_parse_todo_file_unknown_action(self):
+        todo = "invalid PRRT_1\n"
+        path = self._write_todo(todo)
+        with self.assertRaises(SystemExit):
+            thread.parse_todo_file(path)
+
+    #endregion
+
+    #region Test cases for Action: Apply
+
+    @patch('thread.get_pr_number')
+    @patch('thread.get_repo_owner_and_name')
+    @patch('thread.run_graphql')
+    @patch('thread.parse_todo_file')
+    def test_action_apply_batches_mutation(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
+        mock_parse.return_value = [
+            {"action": "resolve", "thread_id": "thread-1", "message": "Fixed"},
+            {"action": "unresolve", "thread_id": "thread-2", "message": None},
+            {"action": "resolve", "thread_id": "thread-3", "message": None},
+        ]
+        # First call: batched mutation; second call: remaining summary query
+        mock_run_graphql.side_effect = [
+            {"data": {
+                "reply_0": {"comment": {"id": "c1"}},
+                "resolve_0": {"thread": {"id": "thread-1", "isResolved": True}},
+                "unresolve_1": {"thread": {"id": "thread-2", "isResolved": False}},
+                "resolve_2": {"thread": {"id": "thread-3", "isResolved": True}},
+            }},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
+        ]
+
+        args = MagicMock()
+        args.todo_file = "todo.md"
+        args.pr = None
+        args.repo = None
+
+        thread.action_apply(args)
+
+        # Batched mutation is a single GraphQL call containing all aliases
+        self.assertEqual(mock_run_graphql.call_count, 2)
+        mutation, variables = mock_run_graphql.call_args_list[0][0]
+        self.assertIn("reply_0", mutation)
+        self.assertIn("resolve_0", mutation)
+        self.assertIn("unresolve_1", mutation)
+        self.assertIn("resolve_2", mutation)
+        self.assertIn("addPullRequestReviewThreadReply", mutation)
+        self.assertIn("resolveReviewThread", mutation)
+        self.assertIn("unresolveReviewThread", mutation)
+        self.assertEqual(variables["body0"], "🤖 Fixed")
+        self.assertEqual(variables["tid2"], "thread-3")
+
+    @patch('thread.get_pr_number')
+    @patch('thread.get_repo_owner_and_name')
+    @patch('thread.run_graphql')
+    @patch('thread.parse_todo_file')
+    def test_action_apply_empty_plan_exits(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_parse.return_value = []
+        args = MagicMock()
+        args.todo_file = "todo.md"
+        args.pr = None
+        args.repo = None
+
+        with self.assertRaises(SystemExit):
+            thread.action_apply(args)
+        mock_run_graphql.assert_not_called()
 
     #endregion
 

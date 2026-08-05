@@ -73,6 +73,34 @@ Once you have successfully implemented a fix:
   ```
   *(If you made a mistake, you can unresolve it via: `python thread.py unresolve <thread_id>`)*
 
+#### 2. Batch Resolve via a Todo File
+
+When multiple threads need to be resolved, write a markdown todo file and apply it in a single GraphQL request. Each block is separated by `---` and starts with `<action> <thread_id>`:
+
+```md
+resolve PRRT_abc123
+Addressed in commit 8a1b2c3.
+
+Refactored the loop to avoid the off-by-one error.
+---
+resolve PRRT_def456
+Done.
+---
+unresolve PRRT_ghi789
+```
+
+- `resolve <thread_id>` — optionally followed by a multiline reply message. With a message, the thread is replied to first, then resolved.
+- `unresolve <thread_id>` — marks the thread as unresolved.
+
+Apply the todo file:
+
+```bash
+python thread.py apply <todo_file_path>
+```
+
+- All blocks are batched into a single GraphQL request.
+- If a reply message contains a literal `---` line, escape it as `\---`.
+
 #### 2. For Global PR Comments
 If you addressed feedback from a global timeline comment, post a normal comment reply to notify the author:
 ```bash

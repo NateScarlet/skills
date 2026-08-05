@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -173,6 +174,71 @@ def _print_threads(filtered_threads, args):
         for c in t['comments']:
             print(f"  - [{c['author']}]: {c['body']}")
         print("---")
+
+#endregion
+
+#region Todo File Parsing
+
+def parse_todo_file(todo_file_path):
+    """
+    Parses a markdown todo file divided by --- blocks.
+    Format of a block:
+      <action> <thread_id>
+      [multiline reply message if action is resolve]
+    Actions: resolve (reply then resolve if message given), unresolve.
+    """
+    if not os.path.exists(todo_file_path):
+        sys.stderr.write(f"Error: Todo file '{todo_file_path}' does not exist.\n")
+        sys.exit(1)
+
+    try:
+        with open(todo_file_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+    except Exception as e:
+        sys.stderr.write(f"Error reading todo file '{todo_file_path}': {e}\n")
+        sys.exit(1)
+
+    blocks = re.split(r'\n\s*(?<!\\)---\s*\n', content)
+
+    valid_actions = {'resolve', 'unresolve'}
+
+    plan = []
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            continue
+
+        raw_lines = block.split('\n')
+        lines = [line.strip() for line in raw_lines if line.strip()]
+        if not lines:
+            continue
+
+        tokens = lines[0].split()
+        if len(tokens) < 2:
+            sys.stderr.write(f"Error: Invalid todo block, expected '<action> <thread_id>':\n{block}\n")
+            sys.exit(1)
+
+        action = tokens[0].lower()
+        thread_id = tokens[1]
+        if action not in valid_actions:
+            sys.stderr.write(f"Error: Unknown action '{action}' in todo file. Valid actions: {', '.join(sorted(valid_actions))}\n")
+            sys.exit(1)
+
+        message = None
+        if action == 'resolve':
+            first_line_idx = -1
+            for idx, r_line in enumerate(raw_lines):
+                if r_line.strip() == lines[0]:
+                    first_line_idx = idx
+                    break
+            if first_line_idx != -1:
+                msg = "\n".join(raw_lines[first_line_idx + 1:]).strip()
+                if msg:
+                    message = re.sub(r'(?m)^\\---$', '---', msg)
+
+        plan.append({"action": action, "thread_id": thread_id, "message": message})
+
+    return plan
 
 #endregion
 
@@ -403,6 +469,49 @@ def action_reply(args):
 
 #region Action: Resolve & Unresolve
 
+def print_remaining_summary(owner, repo, pr_number):
+    """Query and print remaining unresolved threads with latest comment createdAt."""
+    # Query remaining unresolved threads with latest comment createdAt
+    query = """
+    query($owner: String!, $repo: String!, $prNumber: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $prNumber) {
+          reviewThreads(first: 100) {
+            nodes {
+              id
+              isResolved
+              comments(last: 1) {
+                nodes {
+                  createdAt
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+    result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
+    threads = (result.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {}).get("nodes") or [])
+    unresolved = [t for t in threads if not t.get("isResolved", False)]
+    unresolved_count = len(unresolved)
+
+    if unresolved_count == 0:
+        print("All threads resolved.")
+    else:
+        # Find the latest comment createdAt among unresolved threads
+        latest_time = None
+        for t in unresolved:
+            comments_nodes = (t.get("comments") or {}).get("nodes") or []
+            if comments_nodes:
+                ct = comments_nodes[0].get("createdAt")
+                if ct and (latest_time is None or ct > latest_time):
+                    latest_time = ct
+        if latest_time:
+            print(f"{unresolved_count} unresolved thread(s) remaining. Latest activity: {latest_time}")
+        else:
+            print(f"{unresolved_count} unresolved thread(s) remaining.")
+
 def action_resolve(args):
     owner, repo = get_repo_owner_and_name(args)
     pr_number = args.pr if args.pr is not None else get_pr_number()
@@ -445,46 +554,7 @@ def action_resolve(args):
         sys.stderr.write(f"Error: Failed to resolve thread: {e}\n")
         sys.exit(1)
 
-    # Query remaining unresolved threads with latest comment createdAt
-    query = """
-    query($owner: String!, $repo: String!, $prNumber: Int!) {
-      repository(owner: $owner, name: $repo) {
-        pullRequest(number: $prNumber) {
-          reviewThreads(first: 100) {
-            nodes {
-              id
-              isResolved
-              comments(last: 1) {
-                nodes {
-                  createdAt
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-    """
-    result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
-    threads = (result.get("data", {}).get("repository", {}).get("pullRequest", {}).get("reviewThreads", {}).get("nodes") or [])
-    unresolved = [t for t in threads if not t.get("isResolved", False)]
-    unresolved_count = len(unresolved)
-
-    if unresolved_count == 0:
-        print("All threads resolved.")
-    else:
-        # Find the latest comment createdAt among unresolved threads
-        latest_time = None
-        for t in unresolved:
-            comments_nodes = (t.get("comments") or {}).get("nodes") or []
-            if comments_nodes:
-                ct = comments_nodes[0].get("createdAt")
-                if ct and (latest_time is None or ct > latest_time):
-                    latest_time = ct
-        if latest_time:
-            print(f"{unresolved_count} unresolved thread(s) remaining. Latest activity: {latest_time}")
-        else:
-            print(f"{unresolved_count} unresolved thread(s) remaining.")
+    print_remaining_summary(owner, repo, pr_number)
 
 def action_unresolve(args):
     mutation = """
@@ -503,6 +573,88 @@ def action_unresolve(args):
     except Exception as e:
         sys.stderr.write(f"Error: Failed to unresolve thread: {e}\n")
         sys.exit(1)
+
+#endregion
+
+#region Action: Apply
+
+def _normalize_message(message):
+    """Ensure a reply message carries the 🤖 assistant prefix."""
+    if not message.startswith("🤖"):
+        message = f"🤖 {message}"
+    return message
+
+def action_apply(args):
+    """Apply a todo file: batch resolve/unresolve threads in a single GraphQL request."""
+    owner, repo = get_repo_owner_and_name(args)
+    pr_number = args.pr if args.pr is not None else get_pr_number()
+
+    plan = parse_todo_file(args.todo_file)
+    if not plan:
+        sys.stderr.write(f"Error: Todo file '{args.todo_file}' contains no valid blocks.\n")
+        sys.exit(1)
+
+    # Build a single batched mutation with unique aliases per operation
+    mutations = []
+    variables = {}
+    for i, item in enumerate(plan):
+        tid_var = f"tid{i}"
+        variables[tid_var] = item["thread_id"]
+
+        if item["action"] == "unresolve":
+            mutations.append(
+                "  unresolve_" + str(i) + ": unresolveReviewThread(input: { threadId: $"
+                + tid_var + " }) {\n"
+                + "    thread {\n"
+                + "      id\n"
+                + "      isResolved\n"
+                + "    }\n"
+                + "  }\n"
+            )
+            continue
+
+        if item["message"]:
+            body_var = f"body{i}"
+            variables[body_var] = _normalize_message(item["message"])
+            mutations.append(
+                "  reply_" + str(i) + ": addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $"
+                + tid_var + ", body: $" + body_var + " }) {\n"
+                + "    comment {\n"
+                + "      id\n"
+                + "    }\n"
+                + "  }\n"
+            )
+
+        mutations.append(
+            "  resolve_" + str(i) + ": resolveReviewThread(input: { threadId: $"
+            + tid_var + " }) {\n"
+            + "    thread {\n"
+            + "      id\n"
+            + "      isResolved\n"
+            + "    }\n"
+            + "  }\n"
+        )
+
+    var_decls = ", ".join(f"${name}: ID!" if name.startswith("tid") else f"${name}: String!" for name in variables)
+    mutation = "mutation(" + var_decls + ") {\n" + "".join(mutations) + "}\n"
+
+    try:
+        result = run_graphql(mutation, variables)
+    except Exception as e:
+        sys.stderr.write(f"Error: Failed to apply todo file: {e}\n")
+        sys.exit(1)
+
+    data = (result.get("data") or {})
+    for i, item in enumerate(plan):
+        if item["action"] == "unresolve":
+            ok = data.get(f"unresolve_{i}") is not None
+            verb = "unresolved"
+        else:
+            ok = data.get(f"resolve_{i}") is not None
+            verb = "resolved"
+        print(f"Successfully {verb} thread {item['thread_id']}." if ok else f"Failed to {verb} thread {item['thread_id']}.")
+
+    print_remaining_summary(owner, repo, pr_number)
 
 #endregion
 
@@ -544,6 +696,12 @@ def main():
     unresolve_parser = subparsers.add_parser("unresolve", help="Mark a review thread as unresolved.")
     unresolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to unresolve.")
 
+    # Subcommand: apply
+    apply_parser = subparsers.add_parser("apply", help="Apply a todo file to batch resolve/unresolve review threads.")
+    apply_parser.add_argument("todo_file", type=str, help="Path to the markdown todo file.")
+    apply_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
+    apply_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
+
     # Subcommand: overview
     overview_parser = subparsers.add_parser("overview", help="Show PR description, global comments, and inline review threads in one view.")
     overview_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
@@ -562,6 +720,8 @@ def main():
         action_resolve(args)
     elif args.command == "unresolve":
         action_unresolve(args)
+    elif args.command == "apply":
+        action_apply(args)
     elif args.command == "overview":
         action_overview(args)
 
