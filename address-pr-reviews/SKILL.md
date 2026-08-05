@@ -110,15 +110,12 @@ Global comments do not support "resolution" states, so replying is sufficient.
 
 ### Step 4: Self-Review Locally with the code-review Skill
 
-Before committing, run the `code-review` skill on your changes to catch issues early. Use the PR base branch (or the branch you were reviewing against) as the fixed point so the diff covers exactly what you changed:
+Run the `code-review` skill against your changes before committing. **You must get the `code-review` report and act on it before committing. Do not apply common review standards yourself — rely solely on the `code-review` skill's output.**
 
-```bash
-git diff origin/<base-branch>...HEAD
-```
-
-1. Load the `code-review` skill and pin the fixed point to the PR's target (base) branch — always use the target branch, never ask the user.
-2. Have it review the diff along both axes (Standards and Spec) and address any findings it reports by editing the code.
-3. If the review surfaces problems, fix them, re-verify (run tests / check commands again), and optionally re-run the review before committing.
+- Pin the fixed point to the PR's target (base) branch, e.g. `origin/<base-branch>` — always use the target branch, never ask the user.
+- The diff is `git diff <target-branch>...HEAD`; the Spec axis should reference the PR's spec or the review feedback you were addressing.
+- If the report surfaces findings: fix them, re-run the project's verification, then run `code-review` again.
+- Repeat until the `code-review` report finds nothing.
 
 ### Step 5: Commit and Push
 
