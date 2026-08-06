@@ -55,12 +55,13 @@ Use the `implement` skill for the prompting structure.
 
 Run the full check command on the entire diff — changes in one issue can break unrelated tests.
 
-Run the `code-review` skill against changes made by this subagent. **Must get the `code-review` report and act on it before continuing.**
+**`code-review` runs before every commit — it is not deferred until the end.** Run the `code-review` skill against the changes made by this subagent. **Must get the `code-review` report and act on it before continuing.**
 
 Why: the `code-review` skill is the single source of truth for how this repo's changes get reviewed — its own skill doc defines the procedure. Substituting your own quick judgement skips that procedure entirely.
 
 - ✅ Run `code-review`, read the report, act on every finding before continuing.
 - ❌ Skim the diff yourself, judge it "fine", and move on without the skill's report.
+- ❌ Defer all reviews to the final pass in step 8.
 
 If verification fails:
 
@@ -75,11 +76,11 @@ Stage all changes and commit. Use conventional commit format with `Closes #N`. S
 
 Remove `ready-for-agent` from this issue (unless already closed by commit). This prevents the next `limit: 1` query from re-picking the same issue. Go to step 2.
 
-### 8. Final pass
+### 8. Final cross-cutting sweep
 
-After all issues are done, run the full suite once more. Run the `code-review` skill against the initial state (commit before the first issue) to catch cross-cutting errors the per-issue verification missed.
+This is an **additional** sweep, not the place where code-review happens. Each issue was already reviewed in step 5 before its commit landed. After all issues are done, run the full suite once more, then run the `code-review` skill against the whole batch (from the initial state before the first issue) to catch cross-cutting errors that no single per-commit review surfaced.
 
-If the final `code-review` discovers any issues:
+If this final `code-review` discovers any issues:
 
 1. Fix the issues.
 2. Commit the fixes using `git commit --fixup <commit-hash>` (targeting the commit where the issue was introduced).
@@ -93,4 +94,4 @@ Leave history untouched, do not rebase without user directive.
 - **Agent context bleed**. A subagent that edits file A for its issue leaves a stale mental model for the next issue touching file A. Mitigation: commit after every issue so each subagent starts fresh.
 - **Spec drift**. Triage tools may append AI-generated summaries that approximate the spec but add requirements the author never accepted. The issue body is the spec; comments are advisory.
 - **Silent dependencies**. When an issue cites a dependency that failed verification, downstream issues compile but the feature is half-wired. Mitigation: note failed issues as a comment, keep them open; skip downstream issues that name them.
-- **Cross-cutting blindspots**. Per-issue verification misses errors that span multiple commits — the final `code-review` pass is the only place they surface. Do not skip it.
+- **Cross-cutting blindspots**. Per-issue `code-review` (step 5, before each commit) catches per-commit errors; errors spanning multiple commits surface only in the step 8 sweep. Do not skip either — the step 8 sweep is complementary, not a replacement, so never substitute it for reviewing each commit.
