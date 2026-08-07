@@ -55,10 +55,21 @@ if (-not (Test-Path $vaultDir)) {
     @{
         vaults = @{ $PluginId = @{ path = $vaultDir; ts = [int](Get-Date -UFormat %s); open = $true } }
         cli = $false
+        updateDisabled = $true
     } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $userDataDir "obsidian.json")
-    Write-Host "  Wrote config (CLI disabled)"
+    Write-Host "  Wrote config (CLI disabled, updates disabled)"
 } else {
     Write-Host "Using existing vault at $vaultDir"
+}
+
+# ── Ensure auto-update is disabled (Obsidian checks for updates on launch) ──
+
+$configFile = Join-Path $userDataDir "obsidian.json"
+$cfg = Get-Content $configFile -Raw | ConvertFrom-Json
+if (-not $cfg.updateDisabled) {
+    $cfg | Add-Member -NotePropertyName "updateDisabled" -NotePropertyValue $true -Force
+    $cfg | ConvertTo-Json -Depth 10 | Set-Content $configFile
+    Write-Host "  Disabled auto-update in $configFile"
 }
 
 # ── Check for running instance ──
