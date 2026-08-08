@@ -52,8 +52,12 @@ if (-not (Test-Path $vaultDir)) {
 
     '[{0}]' -f ($PluginId | ConvertTo-Json) | Set-Content (Join-Path $vaultDir ".obsidian\community-plugins.json")
 
+    $md5 = [System.Security.Cryptography.MD5]::Create()
+    $pathBytes = [System.Text.Encoding]::UTF8.GetBytes((Resolve-Path $vaultDir).Path.ToLower())
+    $vaultKey = (-join ($md5.ComputeHash($pathBytes) | ForEach-Object { $_.ToString("x2") })).Substring(0, 16)
+
     @{
-        vaults = @{ $PluginId = @{ path = $vaultDir; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); open = $true } }
+        vaults = @{ $vaultKey = @{ path = $vaultDir; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); open = $true } }
         cli = $false
         updateDisabled = $true
     } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $userDataDir "obsidian.json")
@@ -102,6 +106,23 @@ if (Test-Path $pidFile) {
     }
 }
 
+# ── Check for port occupation (Safety First: Never force-kill unknown processes) ──
+
+try {
+    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -ErrorAction Stop
+    $netstat = netstat -ano | Select-String ":$Port\s+.*LISTENING\s+(\d+)"
+    if ($netstat) {
+        $stalePid = [int]($netstat.Matches[0].Groups[1].Value)
+        if ($stalePid -gt 0) {
+            $procInfo = Get-Process -Id $stalePid -ErrorAction SilentlyContinue
+            $procName = if ($procInfo) { $procInfo.ProcessName } else { "Unknown" }
+            throw "CDP port $Port is already in use by process PID $stalePid ($procName). Please close it safely or specify a different -Port."
+        }
+    }
+} catch {
+    # Port is free or not responding to CDP json/version, safe to proceed
+}
+
 # ── Occupy CLI pipe (prevent this instance from becoming CLI server) ──
 
 $pipeName = "obsidian-cli-$env:USERNAME"
@@ -121,15 +142,16 @@ if ([System.IO.Directory]::GetFiles("\\.\pipe\") -contains $pipeFull) {
 # ── Launch ──
 
 Write-Host "Launching Obsidian on port $Port..."
-$proc = Start-Process -FilePath $obsidianExe -PassThru -ArgumentList @(
-    "--user-data-dir=$userDataDir",
-    "--remote-debugging-port=$Port"
-)
-Start-Sleep -Seconds 2
-$proc.Refresh()
-if ($proc.HasExited) { throw "Obsidian exited immediately after launch (exit code $($proc.ExitCode))" }
+$cmdLine = "`"$obsidianExe`" --user-data-dir=`"$userDataDir`" --remote-debugging-port=$Port"
+$res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine }
+if ($res.ReturnValue -ne 0) { throw "Failed to launch Obsidian process via WMI (ReturnValue $($res.ReturnValue))" }
+$pidVal = $res.ProcessId
 
-@{ pid = $proc.Id; startTime = $proc.StartTime.ToString("o") } | ConvertTo-Json | Set-Content $pidFile
+Start-Sleep -Seconds 2
+$proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
+if (-not $proc) { throw "Obsidian process exited immediately after launch." }
+
+@{ pid = $pidVal; startTime = $proc.StartTime.ToString("o") } | ConvertTo-Json | Set-Content $pidFile
 
 # ── Wait for CDP, then release pipe ──
 
@@ -144,7 +166,11 @@ for ($i = 0; $i -lt 20; $i++) {
 }
 if (-not $ready) { throw "CDP not ready after 20s" }
 
-if ($pipe) { $pipe.Dispose(); Write-Host "Released CLI pipe." }
+if ($pipe) {
+    try { $pipe.Close() } catch {}
+    try { $pipe.Dispose() } catch {}
+    Write-Host "Released CLI pipe."
+}
 
 # ── Find vault page ──
 
@@ -171,5 +197,19 @@ $js = (Get-Content (Join-Path $PSScriptRoot "debug.js") -Raw) -replace "PLUGIN_I
 $result = agent-browser --cdp $Port eval $js
 if ($result.Trim('"') -ne "ok") { throw "Setup failed: $result" }
 Write-Host "  Plugin enabled."
+
+# ── Final Verification ──
+
+Start-Sleep -Milliseconds 500
+$proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
+if (-not $proc) {
+    throw "Obsidian process (PID $pidVal) terminated unexpectedly after setup."
+}
+
+try {
+    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -ErrorAction Stop
+} catch {
+    throw "CDP endpoint (http://127.0.0.1:$Port) unreachable after setup."
+}
 
 Write-Host "`nReady. Connect with: agent-browser --cdp $Port"
