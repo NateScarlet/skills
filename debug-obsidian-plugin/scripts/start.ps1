@@ -53,23 +53,13 @@ if (-not (Test-Path $vaultDir)) {
     '[{0}]' -f ($PluginId | ConvertTo-Json) | Set-Content (Join-Path $vaultDir ".obsidian\community-plugins.json")
 
     @{
-        vaults = @{ $PluginId = @{ path = $vaultDir; ts = [int](Get-Date -UFormat %s); open = $true } }
+        vaults = @{ $PluginId = @{ path = $vaultDir; ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); open = $true } }
         cli = $false
         updateDisabled = $true
     } | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $userDataDir "obsidian.json")
     Write-Host "  Wrote config (CLI disabled, updates disabled)"
 } else {
     Write-Host "Using existing vault at $vaultDir"
-}
-
-# ── Ensure auto-update is disabled (Obsidian checks for updates on launch) ──
-
-$configFile = Join-Path $userDataDir "obsidian.json"
-$cfg = Get-Content $configFile -Raw | ConvertFrom-Json
-if (-not $cfg.updateDisabled) {
-    $cfg | Add-Member -NotePropertyName "updateDisabled" -NotePropertyValue $true -Force
-    $cfg | ConvertTo-Json -Depth 10 | Set-Content $configFile
-    Write-Host "  Disabled auto-update in $configFile"
 }
 
 # ── Check for running instance ──
@@ -156,23 +146,22 @@ if (-not $ready) { throw "CDP not ready after 20s" }
 
 if ($pipe) { $pipe.Dispose(); Write-Host "Released CLI pipe." }
 
-# ── Close non-vault pages ──
-
-# ── Find vault page (also closes non-vault pages) ──
+# ── Find vault page ──
 
 for ($i = 0; $i -lt 20; $i++) {
     try { $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json" } catch { Start-Sleep -Seconds 1; continue }
-
-    # close non-vault pages
-    $targets | Where-Object { $_.type -eq "page" -and $_.url -notmatch "index\.html$" } | ForEach-Object {
-        $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/close/$($_.id)" -Method POST -ErrorAction SilentlyContinue
-    }
 
     $script:vaultTarget = $targets | Where-Object { $_.url -match "index\.html$" } | Select-Object -First 1
     if ($vaultTarget) { break }
     Start-Sleep -Seconds 1
 }
 if (-not $vaultTarget) { throw "Vault page (index.html) not found in CDP targets" }
+
+# ── Close non-vault pages ──
+
+$targets | Where-Object { $_.type -eq "page" -and $_.id -ne $vaultTarget.id } | ForEach-Object {
+    $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/close/$($_.id)" -Method POST -ErrorAction SilentlyContinue
+}
 
 # ── Setup (trust + enable) via agent-browser ──
 

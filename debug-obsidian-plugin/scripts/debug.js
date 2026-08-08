@@ -34,7 +34,10 @@ for (var i = 0; i < 20; i++) {
   var btns = document.querySelectorAll("button")
   var clicked = false
   for (var j = 0; j < btns.length; j++) {
-    if (btns[j].textContent.indexOf("信任") >= 0) { btns[j].click(); clicked = true; break }
+    var txt = btns[j].textContent.toLowerCase()
+    if (txt.indexOf("信任") >= 0 || txt.indexOf("turn off") >= 0 || txt.indexOf("enable community") >= 0 || txt.indexOf("trust") >= 0) {
+      btns[j].click(); clicked = true; break
+    }
   }
   if (clicked) break
   await new Promise(function(r) { setTimeout(r, 200) })
@@ -47,10 +50,15 @@ for (var i = 0; i < 30; i++) {
   if (document.querySelector(".modal-container")) break
   await new Promise(function(r) { setTimeout(r, 200) })
 }
-app.setting.close()
+if (app.setting && typeof app.setting.close === "function") {
+  try { app.setting.close() } catch(e) {}
+}
 
 if (app.plugins && app.plugins.plugins && app.plugins.plugins[id]) return "ok"
-try { await app.plugins.enablePlugin(id) } catch (e) { return "error: enablePlugin threw - " + e.message }
+try {
+  if (app.plugins.loadManifests) await app.plugins.loadManifests();
+  await app.plugins.enablePlugin(id);
+} catch (e) { return "error: enablePlugin threw - " + e.message }
 if (!app.plugins.plugins[id]) return "error: enablePlugin returned but plugin not in list"
 
 await new Promise(function(r) { setTimeout(r, 500) })
