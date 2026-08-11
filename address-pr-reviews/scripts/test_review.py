@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import sys
 import os
 import tempfile
@@ -504,6 +505,100 @@ class TestThreadHelper(unittest.TestCase):
         with self.assertRaises(SystemExit):
             review.action_apply(args)
         mock_run_graphql.assert_not_called()
+
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    @patch('review.parse_todo_file')
+    def test_action_apply_prints_plan_on_error(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
+        mock_parse.return_value = [
+            {"action": "resolve", "thread_id": "PRRT_abc", "message": "Fixed it"},
+            {"action": "comment", "thread_id": "PRRT_def", "message": "Will look into this"},
+        ]
+        mock_run_graphql.side_effect = RuntimeError("GraphQL returned errors:\nboom")
+
+        args = MagicMock()
+        args.todo_file = "todo.md"
+        args.pr = None
+        args.repo = None
+
+        with patch('sys.stderr') as mock_stderr:
+            with self.assertRaises(SystemExit):
+                review.action_apply(args)
+            written = "".join(call[0][0] for call in mock_stderr.write.call_args_list)
+
+        # Should list each planned operation so the caller can verify what may have been applied
+        self.assertIn("PRRT_abc", written)
+        self.assertIn("PRRT_def", written)
+        self.assertIn("resolve PRRT_abc", written)
+        self.assertIn("comment PRRT_def", written)
+        # Should warn against blindly re-running apply to avoid duplicate replies
+        self.assertIn("do not re-run", written.lower())
+
+    #endregion
+
+    #region Test cases for rate limit handling
+
+    @patch('review.time.sleep')
+    @patch('review.run_cmd')
+    def test_run_graphql_throttles_before_request(self, mock_run_cmd, mock_sleep):
+        mock_run_cmd.return_value = '{"data": {}}'
+
+        review.run_graphql("query { viewer { login } }")
+
+        mock_sleep.assert_called()
+        mock_run_cmd.assert_called_once()
+
+    @patch('review.time.sleep')
+    @patch('review.run_cmd')
+    def test_run_graphql_retries_on_cli_rate_limit_error(self, mock_run_cmd, mock_sleep):
+        mock_run_cmd.side_effect = [
+            RuntimeError("gh: HTTP 403: rate limit exceeded\nTry again in a minute."),
+            '{"data": {}}',
+        ]
+
+        result = review.run_graphql("query { viewer { login } }")
+
+        self.assertEqual(result, {"data": {}})
+        self.assertEqual(mock_run_cmd.call_count, 2)
+        self.assertEqual(mock_sleep.call_count, 2)
+
+    @patch('review.time.sleep')
+    @patch('review.run_cmd')
+    def test_run_graphql_retries_on_graphql_rate_limited_error(self, mock_run_cmd, mock_sleep):
+        mock_run_cmd.side_effect = [
+            json.dumps({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}),
+            '{"data": {}}',
+        ]
+
+        result = review.run_graphql("query { viewer { login } }")
+
+        self.assertEqual(result, {"data": {}})
+        self.assertEqual(mock_run_cmd.call_count, 2)
+
+    @patch('review.time.sleep')
+    @patch('review.run_cmd')
+    def test_run_graphql_no_retry_on_non_rate_limit_error(self, mock_run_cmd, mock_sleep):
+        mock_run_cmd.side_effect = RuntimeError("gh: Not Found (HTTP 404)")
+
+        with self.assertRaises(RuntimeError):
+            review.run_graphql("query { viewer { login } }")
+
+        mock_run_cmd.assert_called_once()
+        mock_sleep.assert_called_once()
+
+    @patch('review.time.sleep')
+    @patch('review.run_cmd')
+    def test_run_graphql_gives_up_after_max_retries(self, mock_run_cmd, mock_sleep):
+        mock_run_cmd.side_effect = RuntimeError("gh: HTTP 429: too many requests")
+
+        with patch.object(review, 'MAX_RETRIES', 3):
+            with self.assertRaises(RuntimeError):
+                review.run_graphql("query { viewer { login } }")
+
+        self.assertEqual(mock_run_cmd.call_count, 4)
 
     #endregion
 

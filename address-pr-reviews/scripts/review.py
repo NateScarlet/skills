@@ -5,6 +5,52 @@ import os
 import re
 import subprocess
 import sys
+import time
+
+#region Rate Limit Handling
+
+REQUEST_DELAY_SECONDS = 1.0
+MAX_RETRIES = 3
+BACKOFF_BASE_SECONDS = 5.0
+RATE_LIMIT_HINTS = (
+    "rate limit exceeded",
+    "rate_limited",
+    "secondary rate limit",
+    "http 429",
+    "too many requests",
+)
+
+def _throttle():
+    """Pause briefly before each API call to avoid tripping GitHub rate limits."""
+    time.sleep(REQUEST_DELAY_SECONDS)
+
+def _is_rate_limit_error(message):
+    """Detect GitHub rate-limit errors from an exception message."""
+    lowered = message.lower()
+    return any(hint in lowered for hint in RATE_LIMIT_HINTS)
+
+def _with_rate_limit_retry(fn):
+    """Run fn, retrying with exponential backoff on rate-limit errors only.
+
+    Non-rate-limit failures are re-raised immediately (fail fast), and rate-limited
+    requests are safe to retry because GitHub rejected them without applying them.
+    """
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return fn()
+        except Exception as e:
+            if attempt > MAX_RETRIES or not _is_rate_limit_error(str(e)):
+                raise
+            delay = BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
+            sys.stderr.write(
+                f"Rate limit exceeded on GitHub API request (attempt {attempt}/{MAX_RETRIES}). "
+                f"Waiting {delay:.0f}s before retrying.\n"
+            )
+            time.sleep(delay)
+
+#endregion
 
 #region Helper Functions
 
@@ -65,19 +111,23 @@ def get_pr_number():
 
 def run_graphql(query, variables=None):
     """Execute a GraphQL query/mutation using 'gh api graphql --input -'."""
+    _throttle()
     payload = {"query": query}
     if variables:
         payload["variables"] = variables
-    
-    output = run_cmd(["gh", "api", "graphql", "--input", "-"], input_str=json.dumps(payload))
-    data = json.loads(output)
-    
-    # GraphQL returns errors array if query failed
-    if "errors" in data and data["errors"]:
-        error_msg = json.dumps(data["errors"], indent=2)
-        raise RuntimeError(f"GraphQL returned errors:\n{error_msg}")
-        
-    return data
+
+    def _execute():
+        output = run_cmd(["gh", "api", "graphql", "--input", "-"], input_str=json.dumps(payload))
+        data = json.loads(output)
+
+        # GraphQL returns errors array if query failed
+        if "errors" in data and data["errors"]:
+            error_msg = json.dumps(data["errors"], indent=2)
+            raise RuntimeError(f"GraphQL returned errors:\n{error_msg}")
+
+        return data
+
+    return _with_rate_limit_retry(_execute)
 
 #endregion
 
@@ -588,6 +638,19 @@ def _normalize_message(message):
         message = f"🤖 {message}"
     return message
 
+def _print_plan_summary(plan):
+    """Write each planned action to stderr so the caller can see what may have been applied."""
+    sys.stderr.write("The todo file contained these operations:\n")
+    for i, item in enumerate(plan, 1):
+        line = f"  {i}. {item['action']} {item['thread_id']}"
+        message = item.get("message")
+        if message:
+            preview = " ".join(message.split())
+            if len(preview) > 80:
+                preview = preview[:77] + "..."
+            line += f" -- {preview}"
+        sys.stderr.write(line + "\n")
+
 def action_apply(args):
     """Apply a todo file: batch comment/resolve/unresolve review threads in a single GraphQL request."""
     owner, repo = get_repo_owner_and_name(args)
@@ -659,6 +722,14 @@ def action_apply(args):
         result = run_graphql(mutation, variables)
     except Exception as e:
         sys.stderr.write(f"Error: Failed to apply todo file: {e}\n")
+        sys.stderr.write(
+            "The batched request may have been partially executed before failing. "
+            "Do NOT re-run `apply` with this same todo file, or some threads may get duplicate replies or resolution errors.\n"
+        )
+        _print_plan_summary(plan)
+        sys.stderr.write(
+            "Run `overview`/`list` first to check the current state of each thread, then apply only the remaining work.\n"
+        )
         sys.exit(1)
 
     data = (result.get("data") or {})
