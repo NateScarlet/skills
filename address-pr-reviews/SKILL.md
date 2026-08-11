@@ -50,6 +50,8 @@ python review.py list
 
 ### Step 2: Implement Changes
 
+**Scope: handle every issue in the branch's code relative to the PR's target (base) branch — including issues that predate this session or were not introduced by you.** Do not limit your fixes to problems introduced during this session. The diff `git diff <base-branch>...HEAD` defines the full surface under review; anything it shows is in scope.
+
 For each active review thread:
 1. Locate the file and line number indicated in the output.
 2. Read the discussion content to understand the request.
@@ -129,7 +131,7 @@ Why: the `code-review` skill is the single source of truth for how this repo's c
 
   - ✅ Read the base branch from the PR and pin to it.
   - ❌ Ask "which branch should I diff against?" when the PR already states it.
-- The diff is `git diff <target-branch>...HEAD`; the Spec axis should reference the PR's spec or the review feedback you were addressing.
+- The diff is `git diff <target-branch>...HEAD`; this covers all issues in the branch relative to the base branch — not just the ones introduced in this session. Treat findings on any part of that diff as in scope and fix them, even if they predate your work. The Spec axis should reference the PR's spec or the review feedback you were addressing.
 - If the report surfaces findings: fix them, re-run the project's verification, then run `code-review` again.
 - Repeat until the `code-review` report finds nothing.
 
