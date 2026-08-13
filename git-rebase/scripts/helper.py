@@ -126,7 +126,11 @@ def parse_todo_file(todo_file_path):
             if action in valid_actions:
                 actions[commit_hash] = action
                 
-                if action in ('reword', 'r') and len(lines) > 1:
+                if len(lines) > 1:
+                    # 只有 reword 支持消息，其它指令带消息直接报错
+                    if action not in ('reword', 'r'):
+                        print(f"Error: Action '{action}' for commit '{commit_hash}' does not support a message.", file=sys.stderr)
+                        sys.exit(1)
                     # Find raw block lines to extract the multiline message
                     raw_lines = block.split('\n')
                     first_line_idx = -1
