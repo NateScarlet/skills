@@ -10,11 +10,61 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Obsidian 插件目录的标准文件集，供比较与 bootstrap 复制共用
+$PluginFiles = @("main.js", "manifest.json", "styles.css")
+
 function Read-Manifest {
     param($Path)
     $m = Join-Path (Resolve-Path $Path) "manifest.json"
     if (-not (Test-Path $m)) { throw "manifest.json not found at $Path" }
     (Get-Content $m -Raw | ConvertFrom-Json).id
+}
+
+# ── 插件文件比较 ──
+# 对比源插件目录与 vault 副本的哈希，输出单一总体状态并返回状态码：
+# 需要reload(有文件与源不一致) / 缺少源(vault 中存在而源中缺失) / 最新。
+# 需要reload 与缺少源并存时在同一行一并列出，不丢弃任一信息；
+# 源与 vault 都没有的文件视为正常(如插件无样式)；
+# 不修改任何文件，避免覆盖用户有意保留的老版本或手动调整。
+function Get-PluginFileStatus {
+    param(
+        [string]$Source,
+        [string]$DestDir
+    )
+
+    $staleFiles = @()
+    $missingSourceFiles = @()
+
+    foreach ($file in $PluginFiles) {
+        $src = Join-Path $Source $file
+        $dst = Join-Path $DestDir $file
+        $srcExists = Test-Path $src
+        $dstExists = Test-Path $dst
+
+        if ($srcExists -and (-not $dstExists -or (Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash)) {
+            $staleFiles += $file
+        } elseif (-not $srcExists -and $dstExists) {
+            $missingSourceFiles += $file
+        }
+    }
+
+    if ($staleFiles.Count -gt 0) {
+        $code = "需要reload"
+        $detail = "$($staleFiles -join '、') 与源不一致"
+        if ($missingSourceFiles.Count -gt 0) {
+            $detail += "；$($missingSourceFiles -join '、') 存在于 vault 但源中缺失"
+        }
+    } elseif ($missingSourceFiles.Count -gt 0) {
+        $code = "缺少源"
+        $detail = "$($missingSourceFiles -join '、') 存在于 vault 但源中缺失"
+    } else {
+        $code = "最新"
+        $detail = ""
+    }
+    if ($detail) { Write-Host "插件文件状态：$code（$detail）" }
+    else { Write-Host "插件文件状态：$code" }
+
+    return $code
 }
 
 # ── Pre-checks ──
@@ -29,16 +79,23 @@ if (-not (Test-Path $obsidianExe)) { throw "Obsidian.exe not found at $obsidianE
 
 $vaultDir = Join-Path $StateDir "vault"
 $userDataDir = Join-Path $StateDir "user-data"
+$pluginDir = Join-Path $vaultDir ".obsidian\plugins\$PluginId"
 
 if (-not (Test-Path $vaultDir)) {
     Write-Host "Bootstrapping vault for '$PluginId' at $vaultDir"
 
     $null = New-Item -ItemType Directory -Path $vaultDir -Force
     $null = New-Item -ItemType Directory -Path $userDataDir -Force
-
-    $pluginDir = Join-Path $vaultDir ".obsidian\plugins\$PluginId"
     $null = New-Item -ItemType Directory -Path $pluginDir -Force
-    Copy-Item "$PluginPath\main.js", "$PluginPath\manifest.json", "$PluginPath\styles.css" -Destination $pluginDir
+
+    foreach ($file in $PluginFiles) {
+        $src = Join-Path $PluginPath $file
+        if (-not (Test-Path $src)) {
+            if ($file -eq "styles.css") { continue }
+            throw "构建产物缺失：$src"
+        }
+        Copy-Item $src -Destination $pluginDir
+    }
 
     @{
         "file-explorer" = $true; "search" = $true; "bookmarks" = $true
@@ -64,6 +121,7 @@ if (-not (Test-Path $vaultDir)) {
     Write-Host "  Wrote config (CLI disabled, updates disabled)"
 } else {
     Write-Host "Using existing vault at $vaultDir"
+    $fileStatus = Get-PluginFileStatus $PluginPath $pluginDir
 }
 
 # ── Check for running instance ──
@@ -79,11 +137,18 @@ if (Test-Path $pidFile) {
 if ($running -and -not $Force) {
     Write-Host "Instance already running (PID $($saved.pid), CDP port $Port)."
     Write-Host "Connect with: agent-browser --cdp $Port"
+    if ($fileStatus -eq "需要reload") { Write-Host "注意：vault 副本与源不一致，当前实例可能运行旧代码。构建后运行 reload.ps1 同步热重载，或确认这是有意保留的版本。" }
+    elseif ($fileStatus -eq "缺少源") { Write-Host "注意：源目录缺少 vault 中存在的文件，请确认是否为有意删除。" }
     Write-Host "Use -Force to restart."
     exit 0
 }
 
 # ── Kill previous instance ──
+
+# 源与 vault 不一致时，本次启动将加载 vault 中的旧版本
+if ($fileStatus -eq "需要reload") {
+    Write-Host "警告：源与 vault 不一致，本次启动将加载 vault 中的旧版本。如需最新代码请先构建并运行 reload.ps1，或确认这是有意保留的版本。"
+}
 
 if (Test-Path $pidFile) {
     $saved = Get-Content $pidFile -Raw | ConvertFrom-Json
