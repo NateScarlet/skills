@@ -1,8 +1,6 @@
 ---
 name: draft-pr
-description: >
-  Open a draft PR with a new branch. Use when the user says "draft PR",
-  "open a PR", "create a branch for", or references a GitHub issue number.
+description: Open a draft PR with a new branch. Use when the user says "draft PR" "open a PR", "create a branch for", or references a GitHub issue number.
 ---
 
 # draft-pr
