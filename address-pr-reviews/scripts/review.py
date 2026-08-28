@@ -233,9 +233,11 @@ def parse_todo_file(todo_file_path):
     """
     Parses a markdown todo file divided by --- blocks.
     Format of a block:
-      <action> <thread_id>
-      [multiline reply message if action is resolve or comment]
-    Actions: resolve (reply then resolve if message given), comment (reply only), unresolve.
+      comment <thread_id>
+      reply message (required)
+
+    Only action: comment — replies to the thread without resolving it.
+    Threads stay open until the reviewer confirms and resolves them.
     """
     if not os.path.exists(todo_file_path):
         sys.stderr.write(f"Error: Todo file '{todo_file_path}' does not exist.\n")
@@ -250,7 +252,7 @@ def parse_todo_file(todo_file_path):
 
     blocks = re.split(r'\n\s*(?<!\\)---\s*\n', content)
 
-    valid_actions = {'resolve', 'comment', 'unresolve'}
+    valid_actions = {'comment'}
 
     plan = []
     for block in blocks:
@@ -274,19 +276,19 @@ def parse_todo_file(todo_file_path):
             sys.stderr.write(f"Error: Unknown action '{action}' in todo file. Valid actions: {', '.join(sorted(valid_actions))}\n")
             sys.exit(1)
 
+        # comment 块必须携带回复正文：取首行之后的所有行作为回复消息
+        first_line_idx = -1
+        for idx, r_line in enumerate(raw_lines):
+            if r_line.strip() == lines[0]:
+                first_line_idx = idx
+                break
         message = None
-        if action in ('resolve', 'comment'):
-            first_line_idx = -1
-            for idx, r_line in enumerate(raw_lines):
-                if r_line.strip() == lines[0]:
-                    first_line_idx = idx
-                    break
-            if first_line_idx != -1:
-                msg = "\n".join(raw_lines[first_line_idx + 1:]).strip()
-                if msg:
-                    message = re.sub(r'(?m)^\\---$', '---', msg)
+        if first_line_idx != -1:
+            msg = "\n".join(raw_lines[first_line_idx + 1:]).strip()
+            if msg:
+                message = re.sub(r'(?m)^\\---$', '---', msg)
 
-        if action == 'comment' and not message:
+        if not message:
             sys.stderr.write(f"Error: 'comment' action requires a reply message:\n{block}\n")
             sys.exit(1)
 
@@ -521,7 +523,7 @@ def action_reply(args):
 
 #endregion
 
-#region Action: Resolve & Unresolve
+#region Re-request Review
 
 def print_remaining_summary(owner, repo, pr_number):
     """Query and print remaining unresolved threads with latest comment createdAt."""
@@ -566,67 +568,113 @@ def print_remaining_summary(owner, repo, pr_number):
         else:
             print(f"{unresolved_count} unresolved thread(s) remaining.")
 
-def action_resolve(args):
-    owner, repo = get_repo_owner_and_name(args)
-    pr_number = args.pr if args.pr is not None else get_pr_number()
+def get_current_user_login():
+    """Return the login of the gh account running this script."""
+    try:
+        return run_cmd(["gh", "api", "user", "--jq", ".login"])
+    except Exception as e:
+        sys.stderr.write(f"Error: Failed to get current user login: {e}\n")
+        sys.exit(1)
 
-    if args.message:
-        body = args.message
-        if not body.startswith("🤖"):
-            body = f"🤖 {body}"
-
-        reply_mutation = """
-        mutation($threadId: ID!, $body: String!) {
-          addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
-            comment {
+def _fetch_review_context(owner, repo, pr_number):
+    """Query pull request id, author and all thread comment authors for reviewer detection."""
+    query = """
+    query($owner: String!, $repo: String!, $prNumber: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $prNumber) {
+          id
+          author {
+            login
+          }
+          reviewThreads(first: 100) {
+            nodes {
               id
+              isResolved
+              comments(last: 50) {
+                nodes {
+                  author {
+                    login
+                  }
+                }
+              }
             }
           }
         }
-        """
-        try:
-            run_graphql(reply_mutation, {"threadId": args.thread_id, "body": body})
-            print(f"Successfully replied to thread {args.thread_id}.")
-        except Exception as e:
-            sys.stderr.write(f"Error: Failed to reply to thread: {e}\n")
-            sys.exit(1)
+      }
+    }
+    """
+    result = run_graphql(query, {"owner": owner, "repo": repo, "prNumber": pr_number})
+    pull_request = result.get("data", {}).get("repository", {}).get("pullRequest")
+    if not pull_request:
+        sys.stderr.write(f"Error: Pull Request #{pr_number} not found in repository {owner}/{repo}.\n")
+        sys.exit(1)
+    return pull_request
 
+def _determine_reviewer_logins(pull_request, extra_reviewers=None):
+    """Collect reviewer logins to re-request, then append explicitly requested ones.
+
+    Auto-detects everyone who commented on any unresolved thread, excluding the
+    current user and the PR author (neither of them should be re-requested to
+    review). Deduplicates while preserving encounter order.
+    """
+    excluded = {get_current_user_login()}
+    author_login = (pull_request.get("author") or {}).get("login")
+    if author_login:
+        excluded.add(author_login)
+
+    reviewers = []
+    seen = set()
+    threads = (pull_request.get("reviewThreads") or {}).get("nodes") or []
+    for t in threads:
+        if t.get("isResolved", False):
+            continue
+        comments = (t.get("comments") or {}).get("nodes") or []
+        for c in comments:
+            login = (c.get("author") or {}).get("login")
+            if not login or login in excluded or login in seen:
+                continue
+            seen.add(login)
+            reviewers.append(login)
+
+    for login in (extra_reviewers or []):
+        if login and login not in seen:
+            seen.add(login)
+            reviewers.append(login)
+
+    return reviewers
+
+def _request_reviews_by_login(pull_request_id, user_logins):
+    """Re-request review from the given user logins."""
     mutation = """
-    mutation($threadId: ID!) {
-      resolveReviewThread(input: { threadId: $threadId }) {
-        thread {
+    mutation($pullRequestId: ID!, $userLogins: [String!]) {
+      requestReviewsByLogin(input: { pullRequestId: $pullRequestId, userLogins: $userLogins }) {
+        pullRequest {
           id
-          isResolved
         }
       }
     }
     """
-    try:
-        run_graphql(mutation, {"threadId": args.thread_id})
-        print(f"Successfully resolved thread {args.thread_id}.")
-    except Exception as e:
-        sys.stderr.write(f"Error: Failed to resolve thread: {e}\n")
+    run_graphql(mutation, {"pullRequestId": pull_request_id, "userLogins": user_logins})
+
+def action_rerequest(args):
+    owner, repo = get_repo_owner_and_name(args)
+    pr_number = args.pr if args.pr is not None else get_pr_number()
+
+    pull_request = _fetch_review_context(owner, repo, pr_number)
+    reviewers = _determine_reviewer_logins(pull_request, getattr(args, "reviewer", None) or [])
+
+    if not reviewers:
+        sys.stderr.write(
+            "Error: no reviewers to re-request."
+            " No unresolved thread with a reviewer comment was found"
+            " (threads may already be resolved, or every commenter is you or the PR author)."
+            " Use `--reviewer <login>` to explicitly re-request review, or run `overview` to inspect thread state.\n"
+        )
         sys.exit(1)
 
+    _request_reviews_by_login(pull_request.get("id"), reviewers)
+    print(f"Successfully re-requested review from: {', '.join(reviewers)}")
     print_remaining_summary(owner, repo, pr_number)
-
-def action_unresolve(args):
-    mutation = """
-    mutation($threadId: ID!) {
-      unresolveReviewThread(input: { threadId: $threadId }) {
-        thread {
-          id
-          isResolved
-        }
-      }
-    }
-    """
-    try:
-        run_graphql(mutation, {"threadId": args.thread_id})
-        print(f"Successfully unresolved thread {args.thread_id}.")
-    except Exception as e:
-        sys.stderr.write(f"Error: Failed to unresolve thread: {e}\n")
-        sys.exit(1)
 
 #endregion
 
@@ -652,7 +700,11 @@ def _print_plan_summary(plan):
         sys.stderr.write(line + "\n")
 
 def action_apply(args):
-    """Apply a todo file: batch comment/resolve/unresolve review threads in a single GraphQL request."""
+    """Apply a todo file: batch-reply to review threads, then auto re-request review.
+
+    Threads stay open — the reviewer must confirm and resolve them. After replying
+    to all blocks, the PR is re-requested from the reviewers of the unresolved threads.
+    """
     owner, repo = get_repo_owner_and_name(args)
     pr_number = args.pr if args.pr is not None else get_pr_number()
 
@@ -661,56 +713,19 @@ def action_apply(args):
         sys.stderr.write(f"Error: Todo file '{args.todo_file}' contains no valid blocks.\n")
         sys.exit(1)
 
-    # Build a single batched mutation with unique aliases per operation
+    # Build a single batched mutation with unique aliases per reply
     mutations = []
     variables = {}
     for i, item in enumerate(plan):
         tid_var = f"tid{i}"
+        body_var = f"body{i}"
         variables[tid_var] = item["thread_id"]
-
-        if item["action"] == "unresolve":
-            mutations.append(
-                "  unresolve_" + str(i) + ": unresolveReviewThread(input: { threadId: $"
-                + tid_var + " }) {\n"
-                + "    thread {\n"
-                + "      id\n"
-                + "      isResolved\n"
-                + "    }\n"
-                + "  }\n"
-            )
-            continue
-
-        if item["action"] == "comment":
-            body_var = f"body{i}"
-            variables[body_var] = _normalize_message(item["message"])
-            mutations.append(
-                "  comment_" + str(i) + ": addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $"
-                + tid_var + ", body: $" + body_var + " }) {\n"
-                + "    comment {\n"
-                + "      id\n"
-                + "    }\n"
-                + "  }\n"
-            )
-            continue
-
-        if item["message"]:
-            body_var = f"body{i}"
-            variables[body_var] = _normalize_message(item["message"])
-            mutations.append(
-                "  reply_" + str(i) + ": addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $"
-                + tid_var + ", body: $" + body_var + " }) {\n"
-                + "    comment {\n"
-                + "      id\n"
-                + "    }\n"
-                + "  }\n"
-            )
-
+        variables[body_var] = _normalize_message(item["message"])
         mutations.append(
-            "  resolve_" + str(i) + ": resolveReviewThread(input: { threadId: $"
-            + tid_var + " }) {\n"
-            + "    thread {\n"
+            "  reply_" + str(i) + ": addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $"
+            + tid_var + ", body: $" + body_var + " }) {\n"
+            + "    comment {\n"
             + "      id\n"
-            + "      isResolved\n"
             + "    }\n"
             + "  }\n"
         )
@@ -724,7 +739,7 @@ def action_apply(args):
         sys.stderr.write(f"Error: Failed to apply todo file: {e}\n")
         sys.stderr.write(
             "The batched request may have been partially executed before failing. "
-            "Do NOT re-run `apply` with this same todo file, or some threads may get duplicate replies or resolution errors.\n"
+            "Do NOT re-run `apply` with this same todo file, or some threads may get duplicate replies.\n"
         )
         _print_plan_summary(plan)
         sys.stderr.write(
@@ -734,16 +749,20 @@ def action_apply(args):
 
     data = (result.get("data") or {})
     for i, item in enumerate(plan):
-        if item["action"] == "unresolve":
-            ok = data.get(f"unresolve_{i}") is not None
-            verb = "unresolved"
-        elif item["action"] == "comment":
-            ok = data.get(f"comment_{i}") is not None
-            verb = "commented on"
-        else:
-            ok = data.get(f"resolve_{i}") is not None
-            verb = "resolved"
-        print(f"Successfully {verb} thread {item['thread_id']}." if ok else f"Failed to {verb} thread {item['thread_id']}.")
+        ok = data.get(f"reply_{i}") is not None
+        print(f"Successfully commented on thread {item['thread_id']}." if ok else f"Failed to comment on thread {item['thread_id']}.")
+
+    # 回复全部成功后自动 re-request review，请 reviewer 复核并确认
+    pull_request = _fetch_review_context(owner, repo, pr_number)
+    reviewers = _determine_reviewer_logins(pull_request)
+    if reviewers:
+        _request_reviews_by_login(pull_request.get("id"), reviewers)
+        print(f"Re-requested review from: {', '.join(reviewers)}")
+    else:
+        sys.stderr.write(
+            "Warning: no reviewers were re-requested — no unresolved thread with a reviewer comment was found."
+            " Use `review.py re-request --reviewer <login>` to explicitly re-request.\n"
+        )
 
     print_remaining_summary(owner, repo, pr_number)
 
@@ -776,19 +795,14 @@ def main():
     reply_parser.add_argument("thread_id", type=str, help="The ID of the thread to reply to.")
     reply_parser.add_argument("body", type=str, help="The text of the reply comment.")
     
-    # Subcommand: resolve
-    resolve_parser = subparsers.add_parser("resolve", help="Mark a review thread as resolved.")
-    resolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to resolve.")
-    resolve_parser.add_argument("-m", "--message", type=str, default=None, help="Optional message to reply with before resolving.")
-    resolve_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
-    resolve_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
-    
-    # Subcommand: unresolve
-    unresolve_parser = subparsers.add_parser("unresolve", help="Mark a review thread as unresolved.")
-    unresolve_parser.add_argument("thread_id", type=str, help="The ID of the thread to unresolve.")
+    # Subcommand: re-request
+    rerequest_parser = subparsers.add_parser("re-request", help="Re-request review from the reviewers of unresolved threads.")
+    rerequest_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
+    rerequest_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
+    rerequest_parser.add_argument("--reviewer", type=str, action="append", default=None, help="Explicitly re-request review from this login (repeatable).")
 
     # Subcommand: apply
-    apply_parser = subparsers.add_parser("apply", help="Apply a todo file to batch resolve/unresolve review threads.")
+    apply_parser = subparsers.add_parser("apply", help="Apply a todo file to batch-reply to review threads, then automatically re-request review.")
     apply_parser.add_argument("todo_file", type=str, help="Path to the markdown todo file.")
     apply_parser.add_argument("--pr", type=int, default=None, help="The Pull Request number. If omitted, will be auto-detected.")
     apply_parser.add_argument("--repo", type=str, default=None, help="The GitHub repository in 'owner/repo' format. If omitted, will be auto-detected.")
@@ -807,10 +821,8 @@ def main():
         action_list(args)
     elif args.command == "reply":
         action_reply(args)
-    elif args.command == "resolve":
-        action_resolve(args)
-    elif args.command == "unresolve":
-        action_unresolve(args)
+    elif args.command == "re-request":
+        action_rerequest(args)
     elif args.command == "apply":
         action_apply(args)
     elif args.command == "overview":

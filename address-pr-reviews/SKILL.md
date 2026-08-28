@@ -1,12 +1,12 @@
 ---
 name: address-pr-reviews
-description: Use when there are outstanding Pull Request review comments that need to be resolved. This skill helps list unresolved comments, edit files to address them, reply to threads, and resolve them using the GitHub GraphQL API.
+description: Use when there are outstanding Pull Request review comments that need to be resolved. This skill helps list unresolved comments, edit files to address them, reply to threads, and re-request review using the GitHub GraphQL API — without marking threads resolved before the reviewer confirms.
 disable-model-invocation: false
 ---
 
 # address-pr-reviews
 
-Use this skill when you need to address feedback from a Pull Request review. It provides a structured workflow to list open comments, make modifications, reply, and resolve the threads.
+Use this skill when you need to address feedback from a Pull Request review. It provides a structured workflow to list open comments, make modifications, reply, and hand the PR back to the reviewers for confirmation.
 
 ## Workflow
 
@@ -64,41 +64,40 @@ For each active review thread:
 4. Edit the code to fix the issue.
 5. Verify your changes (e.g. run unit tests or project check commands).
 
-### Step 3: Reply and Resolve
+### Step 3: Reply and Re-request Review
 
-Once you have successfully implemented a fix:
+Once you have successfully implemented a fix, reply to the thread and re-request review — do **not** resolve the thread yourself.
+
+Why: resolving a thread claims the issue is settled, but the reviewer has not yet confirmed your fix actually addresses it. Marking it resolved before their confirmation can silently drop follow-up feedback and make the PR look done when it is not.
+
+- ✅ Reply with what you changed, then `re-request` to ask the reviewer to re-review and confirm.
+- ❌ Resolve the thread yourself right after pushing a fix — that is the reviewer's call, not yours.
 
 #### 1. For Inline Review Threads
-- **Resolve the thread** to mark it as resolved on GitHub. You can optionally reply to the thread at the same time using the `-m` (or `--message`) argument (recommended):
-  ```bash
-  python review.py resolve <thread_id> -m "Addressed in commit xxxxx."
-  ```
-- *Alternatively, reply and resolve separately if needed:*
+- Reply to the thread (the 🤖 prefix marks it as an assistant comment), then re-request review:
   ```bash
   python review.py reply <thread_id> "Addressed in commit xxxxx."
-  python review.py resolve <thread_id>
+  python review.py re-request
   ```
-  *(If you made a mistake, you can unresolve it via: `python review.py unresolve <thread_id>`)*
+- `re-request` automatically collects every comment author on unresolved threads — excluding your own account and the PR author — and re-requests review from them. Add specific people with `--reviewer <login>` (repeatable).
+- Threads stay open; the command prints how many unresolved threads remain, reminding you that the reviewer has not confirmed yet.
 
-#### 2. Batch Resolve via a Todo File
+#### 2. Batch Reply + Re-request via a Todo File
 
-When multiple threads need to be resolved, write a markdown todo file and apply it in a single GraphQL request. Each block is separated by `---` and starts with `<action> <thread_id>`:
+When multiple threads need replies, write a markdown todo file and apply it in a single GraphQL request. Each block is separated by `---` and starts with `<action> <thread_id>`:
 
 ```md
-resolve PRRT_abc123
+comment PRRT_abc123
 Addressed in commit 8a1b2c3.
 
 Refactored the loop to avoid the off-by-one error.
 ---
 comment PRRT_def456
 Thanks for the suggestion, I'll take a closer look.
----
-unresolve PRRT_ghi789
 ```
 
-- `resolve <thread_id>` — optionally followed by a multiline reply message. With a message, the thread is replied to first, then resolved.
-- `comment <thread_id>` — followed by a reply message. Replies to the thread only, without resolving it. Useful for asking clarifications while leaving the thread open.
-- `unresolve <thread_id>` — marks the thread as unresolved.
+- `comment <thread_id>` — followed by a reply message. Replies to the thread only, without resolving it. Useful for both confirmations and clarifications while keeping the thread open.
+- After batch-replying, `apply` automatically re-requests review from the reviewers of the unresolved threads.
 
 Apply the todo file:
 
@@ -109,7 +108,7 @@ python review.py apply <todo_file_path>
 - All blocks are batched into a single GraphQL request.
 - If a reply message contains a literal `---` line, escape it as `\---`.
 
-#### 2. For Global PR Comments
+#### 3. For Global PR Comments
 If you addressed feedback from a global timeline comment, post a normal comment reply to notify the author:
 ```bash
 gh pr comment [<PR_NUMBER>] --body "Fixed the issue by..."

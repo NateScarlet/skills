@@ -226,72 +226,109 @@ class TestThreadHelper(unittest.TestCase):
 
     #endregion
 
-    #region Test cases for Action: Resolve
-    @patch('review.get_pr_number')
-    @patch('review.get_repo_owner_and_name')
-    @patch('review.run_graphql')
-    def test_action_resolve_without_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
-        mock_get_repo.return_value = ("NateScarlet", "skills")
-        mock_get_pr.return_value = 42
-
-        # First call: resolveReviewThread mutation
-        # Second call: query for unresolved threads count with latest comment createdAt
-        mock_run_graphql.side_effect = [
-            {"data": {"resolveReviewThread": {"thread": {"id": "thread-1", "isResolved": True}}}},
-            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
-                {"id": "thread-2", "isResolved": False, "comments": {"nodes": [{"createdAt": "2026-07-17T12:00:00Z"}]}},
-                {"id": "thread-3", "isResolved": False, "comments": {"nodes": [{"createdAt": "2026-07-17T14:00:00Z"}]}}
-            ]}}}}}
-        ]
-
-        args = MagicMock()
-        args.thread_id = "thread-1"
-        args.message = None
-        args.pr = None
-        args.repo = None
-
-        review.action_resolve(args)
-
-        # Should call resolveReviewThread and then query unresolved threads
-        self.assertEqual(mock_run_graphql.call_count, 2)
-        called_query = mock_run_graphql.call_args_list[0][0][0]
-        self.assertIn("resolveReviewThread", called_query)
-        self.assertEqual(mock_run_graphql.call_args_list[0][0][1], {"threadId": "thread-1"})
+    #region Test cases for Re-request Review
 
     @patch('review.get_pr_number')
     @patch('review.get_repo_owner_and_name')
     @patch('review.run_graphql')
-    def test_action_resolve_with_message(self, mock_run_graphql, mock_get_repo, mock_get_pr):
+    def test_action_rerequest_auto_collects_reviewers(self, mock_run_graphql, mock_get_repo, mock_get_pr):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
 
-        # Three calls: reply, resolve, query unresolved
+        # 当前账号（NateScarlet）会被排除；reviewer1 出现在 unresolved 线程里应被收集
         mock_run_graphql.side_effect = [
-            {"data": {"addPullRequestReviewThreadReply": {"comment": {"id": "comment-1"}}}},
-            {"data": {"resolveReviewThread": {"thread": {"id": "thread-1", "isResolved": True}}}},
-            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}
+            # 第一次查询 PR 上下文
+            {"data": {"repository": {"pullRequest": {
+                "id": "PR_1",
+                "author": {"login": "author1"},
+                "reviewThreads": {"nodes": [
+                    {"id": "t1", "isResolved": False, "comments": {"nodes": [
+                        {"author": {"login": "reviewer1"}},
+                        {"author": {"login": "NateScarlet"}},
+                    ]}},
+                    {"id": "t2", "isResolved": True, "comments": {"nodes": [
+                        {"author": {"login": "reviewer1"}}
+                    ]}},
+                ]}
+            }}}},
+            # 第二次触发 requestReviewsByLogin
+            {"data": {"requestReviewsByLogin": {"pullRequest": {"id": "PR_1"}}}},
+            # 第三次查询剩余未解决线程摘要
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
         ]
 
-        args = MagicMock()
-        args.thread_id = "thread-1"
-        args.message = "Addressed in code"
-        args.pr = None
-        args.repo = None
+        with patch('review.get_current_user_login') as mock_user:
+            mock_user.return_value = "NateScarlet"
+            args = MagicMock()
+            args.pr = None
+            args.repo = None
+            args.reviewer = None
+            review.action_rerequest(args)
 
-        review.action_resolve(args)
-
-        # Should call addPullRequestReviewThreadReply, then resolveReviewThread, then query unresolved
+        # reviewer1 被收集，NateScarlet（当前账号）与 author1（PR 作者）都被排除
         self.assertEqual(mock_run_graphql.call_count, 3)
+        context_query, _ = mock_run_graphql.call_args_list[0][0]
+        self.assertIn("reviewThreads", context_query)
+        self.assertNotIn("requestReviewsByLogin", context_query)
+        # 第二次调用才是 requestReviewsByLogin
+        rerequest_mutation, rerequest_variables = mock_run_graphql.call_args_list[1][0]
+        self.assertIn("requestReviewsByLogin", rerequest_mutation)
+        self.assertEqual(rerequest_variables["pullRequestId"], "PR_1")
+        self.assertEqual(rerequest_variables["userLogins"], ["reviewer1"])
 
-        # First call is reply
-        first_call_args = mock_run_graphql.call_args_list[0]
-        self.assertIn("addPullRequestReviewThreadReply", first_call_args[0][0])
-        self.assertEqual(first_call_args[0][1], {"threadId": "thread-1", "body": "🤖 Addressed in code"})
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    def test_action_rerequest_explicit_reviewer_appended(self, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
 
-        # Second call is resolve
-        second_call_args = mock_run_graphql.call_args_list[1]
-        self.assertIn("resolveReviewThread", second_call_args[0][0])
-        self.assertEqual(second_call_args[0][1], {"threadId": "thread-1"})
+        mock_run_graphql.side_effect = [
+            {"data": {"repository": {"pullRequest": {
+                "id": "PR_1",
+                "author": {"login": "author1"},
+                "reviewThreads": {"nodes": []}
+            }}}},
+            {"data": {"requestReviewsByLogin": {"pullRequest": {"id": "PR_1"}}}},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
+        ]
+
+        with patch('review.get_current_user_login') as mock_user:
+            mock_user.return_value = "NateScarlet"
+            args = MagicMock()
+            args.pr = None
+            args.repo = None
+            args.reviewer = ["reviewerX", "reviewerX", "reviewerY"]
+            review.action_rerequest(args)
+
+        mutation, variables = mock_run_graphql.call_args_list[1][0]
+        self.assertEqual(variables["userLogins"], ["reviewerX", "reviewerY"])
+
+    @patch('review.get_pr_number')
+    @patch('review.get_repo_owner_and_name')
+    @patch('review.run_graphql')
+    def test_action_rerequest_no_reviewers_exits(self, mock_run_graphql, mock_get_repo, mock_get_pr):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_get_pr.return_value = 42
+
+        mock_run_graphql.return_value = {"data": {"repository": {"pullRequest": {
+            "id": "PR_1",
+            "author": {"login": "author1"},
+            "reviewThreads": {"nodes": []}
+        }}}}
+
+        with patch('review.get_current_user_login') as mock_user:
+            mock_user.return_value = "NateScarlet"
+            args = MagicMock()
+            args.pr = None
+            args.repo = None
+            args.reviewer = None
+            with self.assertRaises(SystemExit):
+                review.action_rerequest(args)
+
+        # 无 reviewer 时不应触发 requestReviewsByLogin
+        self.assertEqual(mock_run_graphql.call_count, 1)
+
     #endregion
 
     #region Test cases for Action: Overview
@@ -375,31 +412,33 @@ class TestThreadHelper(unittest.TestCase):
 
     def test_parse_todo_file_basic(self):
         todo = (
-            "resolve PRRT_abc123\n"
+            "comment PRRT_abc123\n"
             "Addressed in commit 8a1b2c3.\n"
             "\n"
             "Refactored the loop.\n"
             "---\n"
-            "unresolve PRRT_def456\n"
+            "comment PRRT_def456\n"
+            "Thanks for the suggestion.\n"
             "---\n"
-            "resolve PRRT_ghi789\n"
+            "comment PRRT_ghi789\n"
+            "Will look into this.\n"
         )
         path = self._write_todo(todo)
         plan = review.parse_todo_file(path)
 
         self.assertEqual(len(plan), 3)
-        self.assertEqual(plan[0]["action"], "resolve")
+        self.assertEqual(plan[0]["action"], "comment")
         self.assertEqual(plan[0]["thread_id"], "PRRT_abc123")
         self.assertEqual(plan[0]["message"], "Addressed in commit 8a1b2c3.\n\nRefactored the loop.")
-        self.assertEqual(plan[1]["action"], "unresolve")
+        self.assertEqual(plan[1]["action"], "comment")
         self.assertEqual(plan[1]["thread_id"], "PRRT_def456")
-        self.assertIsNone(plan[1]["message"])
-        self.assertEqual(plan[2]["action"], "resolve")
+        self.assertEqual(plan[1]["message"], "Thanks for the suggestion.")
+        self.assertEqual(plan[2]["action"], "comment")
         self.assertEqual(plan[2]["thread_id"], "PRRT_ghi789")
-        self.assertIsNone(plan[2]["message"])
+        self.assertEqual(plan[2]["message"], "Will look into this.")
 
     def test_parse_todo_file_escaped_separator(self):
-        todo = "resolve PRRT_1\nline1\n\\---\nline2\n"
+        todo = "comment PRRT_1\nline1\n\\---\nline2\n"
         path = self._write_todo(todo)
         plan = review.parse_todo_file(path)
 
@@ -411,7 +450,8 @@ class TestThreadHelper(unittest.TestCase):
             "comment PRRT_abc123\n"
             "Thanks for the feedback, will fix.\n"
             "---\n"
-            "resolve PRRT_def456\n"
+            "comment PRRT_def456\n"
+            "Also addressed.\n"
         )
         path = self._write_todo(todo)
         plan = review.parse_todo_file(path)
@@ -420,7 +460,8 @@ class TestThreadHelper(unittest.TestCase):
         self.assertEqual(plan[0]["action"], "comment")
         self.assertEqual(plan[0]["thread_id"], "PRRT_abc123")
         self.assertEqual(plan[0]["message"], "Thanks for the feedback, will fix.")
-        self.assertEqual(plan[1]["action"], "resolve")
+        self.assertEqual(plan[1]["action"], "comment")
+        self.assertEqual(plan[1]["thread_id"], "PRRT_def456")
 
     def test_parse_todo_file_comment_without_message_exits(self):
         todo = "comment PRRT_1\n"
@@ -438,32 +479,52 @@ class TestThreadHelper(unittest.TestCase):
         with self.assertRaises(SystemExit):
             review.parse_todo_file(path)
 
+    def test_parse_todo_file_rejects_resolve(self):
+        # 不再支持 resolve/unresolve；旧指令应被拒绝而不是默默忽略
+        todo = "resolve PRRT_1\nFixed.\n"
+        path = self._write_todo(todo)
+        with self.assertRaises(SystemExit):
+            review.parse_todo_file(path)
+
+    def test_parse_todo_file_rejects_unresolve(self):
+        todo = "unresolve PRRT_1\n"
+        path = self._write_todo(todo)
+        with self.assertRaises(SystemExit):
+            review.parse_todo_file(path)
+
     #endregion
 
     #region Test cases for Action: Apply
 
+    @patch('review.get_current_user_login')
     @patch('review.get_pr_number')
     @patch('review.get_repo_owner_and_name')
     @patch('review.run_graphql')
     @patch('review.parse_todo_file')
-    def test_action_apply_batches_mutation(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr):
+    def test_action_apply_batches_comment_mutations_and_rerequests(self, mock_parse, mock_run_graphql, mock_get_repo, mock_get_pr, mock_get_user):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
+        mock_get_user.return_value = "NateScarlet"
         mock_parse.return_value = [
-            {"action": "resolve", "thread_id": "thread-1", "message": "Fixed"},
-            {"action": "unresolve", "thread_id": "thread-2", "message": None},
-            {"action": "comment", "thread_id": "thread-3", "message": "Noted"},
-            {"action": "resolve", "thread_id": "thread-4", "message": None},
+            {"action": "comment", "thread_id": "thread-1", "message": "Fixed"},
+            {"action": "comment", "thread_id": "thread-2", "message": "Noted"},
         ]
-        # First call: batched mutation; second call: remaining summary query
+        # 四次调用：批量回复 mutation → reviewer 上下文查询 → requestReviewsByLogin → 剩余摘要查询
         mock_run_graphql.side_effect = [
             {"data": {
                 "reply_0": {"comment": {"id": "c1"}},
-                "resolve_0": {"thread": {"id": "thread-1", "isResolved": True}},
-                "unresolve_1": {"thread": {"id": "thread-2", "isResolved": False}},
-                "comment_2": {"comment": {"id": "c2"}},
-                "resolve_3": {"thread": {"id": "thread-4", "isResolved": True}},
+                "reply_1": {"comment": {"id": "c2"}},
             }},
+            {"data": {"repository": {"pullRequest": {
+                "id": "PR_1",
+                "author": {"login": "author1"},
+                "reviewThreads": {"nodes": [
+                    {"id": "t1", "isResolved": False, "comments": {"nodes": [
+                        {"author": {"login": "reviewer1"}}
+                    ]}},
+                ]}
+            }}}},
+            {"data": {"requestReviewsByLogin": {"pullRequest": {"id": "PR_1"}}}},
             {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
         ]
 
@@ -474,21 +535,23 @@ class TestThreadHelper(unittest.TestCase):
 
         review.action_apply(args)
 
-        # Batched mutation is a single GraphQL call containing all aliases
-        self.assertEqual(mock_run_graphql.call_count, 2)
+        # 批量回复是单个 batched GraphQL call，alias 为 reply_N；不得再出现 resolve/unresolve
+        self.assertEqual(mock_run_graphql.call_count, 4)
         mutation, variables = mock_run_graphql.call_args_list[0][0]
         self.assertIn("reply_0", mutation)
-        self.assertIn("resolve_0", mutation)
-        self.assertIn("unresolve_1", mutation)
-        self.assertIn("comment_2", mutation)
-        self.assertNotIn("resolve_2", mutation)
-        self.assertIn("resolve_3", mutation)
+        self.assertIn("reply_1", mutation)
         self.assertIn("addPullRequestReviewThreadReply", mutation)
-        self.assertIn("resolveReviewThread", mutation)
-        self.assertIn("unresolveReviewThread", mutation)
+        self.assertNotIn("resolveReviewThread", mutation)
+        self.assertNotIn("unresolveReviewThread", mutation)
         self.assertEqual(variables["body0"], "🤖 Fixed")
-        self.assertEqual(variables["body2"], "🤖 Noted")
-        self.assertEqual(variables["tid3"], "thread-4")
+        self.assertEqual(variables["body1"], "🤖 Noted")
+        self.assertEqual(variables["tid1"], "thread-2")
+
+        # 第三条调用是 requestReviewsByLogin，带着自动收集的 reviewer
+        rerequest_mutation, rerequest_variables = mock_run_graphql.call_args_list[2][0]
+        self.assertIn("requestReviewsByLogin", rerequest_mutation)
+        self.assertEqual(rerequest_variables["pullRequestId"], "PR_1")
+        self.assertEqual(rerequest_variables["userLogins"], ["reviewer1"])
 
     @patch('review.get_pr_number')
     @patch('review.get_repo_owner_and_name')
@@ -514,7 +577,7 @@ class TestThreadHelper(unittest.TestCase):
         mock_get_repo.return_value = ("NateScarlet", "skills")
         mock_get_pr.return_value = 42
         mock_parse.return_value = [
-            {"action": "resolve", "thread_id": "PRRT_abc", "message": "Fixed it"},
+            {"action": "comment", "thread_id": "PRRT_abc", "message": "Fixed it"},
             {"action": "comment", "thread_id": "PRRT_def", "message": "Will look into this"},
         ]
         mock_run_graphql.side_effect = RuntimeError("GraphQL returned errors:\nboom")
@@ -532,7 +595,7 @@ class TestThreadHelper(unittest.TestCase):
         # Should list each planned operation so the caller can verify what may have been applied
         self.assertIn("PRRT_abc", written)
         self.assertIn("PRRT_def", written)
-        self.assertIn("resolve PRRT_abc", written)
+        self.assertIn("comment PRRT_abc", written)
         self.assertIn("comment PRRT_def", written)
         # Should warn against blindly re-running apply to avoid duplicate replies
         self.assertIn("do not re-run", written.lower())
