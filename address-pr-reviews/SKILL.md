@@ -23,6 +23,14 @@ This automatically searches for the PR corresponding to the current branch and d
 - **PR Global Comments** — timeline comments not linked to specific lines
 - **Inline Review Threads** — review comments tied to specific lines of code
 
+*To save tokens on repeated runs, `overview` defaults to omitting threads whose comments were already shown to you in this session* (detected from the DSH session history via `DSH_SESSION_JSONL`). It prints how many threads were skipped. Add `--all` to force showing every thread again:
+
+```bash
+python review.py overview --all
+```
+
+If `DSH_SESSION_JSONL` is not set, nothing is omitted and behavior is unchanged. Running without the `zstandard` package raises an error (install it with `pip install zstandard`).
+
 *If you want to query a specific PR:*
 ```bash
 python review.py overview --pr <PR_NUMBER>

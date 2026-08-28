@@ -333,10 +333,12 @@ class TestThreadHelper(unittest.TestCase):
 
     #region Test cases for Action: Overview
 
+    @patch('review.get_shown_thread_ids')
     @patch('review.run_graphql')
     @patch('review.get_repo_owner_and_name')
-    def test_action_overview(self, mock_get_repo, mock_run_graphql):
+    def test_action_overview(self, mock_get_repo, mock_run_graphql, mock_shown):
         mock_get_repo.return_value = ("NateScarlet", "skills")
+        mock_shown.return_value = set()
 
         mock_run_graphql.return_value = {
             "data": {
@@ -398,6 +400,106 @@ class TestThreadHelper(unittest.TestCase):
             # Check inline review threads section
             self.assertIn("=== Inline Review Threads ===", printed_str)
             self.assertIn("File: file1.py:L5-L10", printed_str)
+
+    @patch('review.get_shown_thread_ids')
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_action_overview_omits_shown_threads_by_default(self, mock_get_repo, mock_run_graphql, mock_shown):
+        mock_get_repo.return_value = ("NateScarlet", "skills")
+        # thread-1 已在本会话显示过，应被默认省略；thread-2 未显示，应保留
+        mock_shown.return_value = {"thread-1"}
+
+        def _thread(tid):
+            return {
+                "id": tid,
+                "isResolved": False,
+                "path": "file.py",
+                "startLine": None,
+                "line": 1,
+                "comments": {"nodes": [{"id": f"c-{tid}", "body": "review", "author": {"login": "reviewer"}, "createdAt": "2026-07-17T12:00:00Z"}]}
+            }
+
+        mock_run_graphql.return_value = {
+            "data": {"repository": {"pullRequest": {
+                "body": "desc",
+                "comments": {"nodes": []},
+                "reviewThreads": {"nodes": [_thread("thread-1"), _thread("thread-2")]}
+            }}}
+        }
+
+        args = MagicMock()
+        args.pr = 42
+        args.all = False
+        args.path = None
+        args.author = None
+        args.repo = None
+
+        with patch('sys.stdout') as mock_stdout:
+            review.action_overview(args)
+            printed_str = "".join(c[0][0] for c in mock_stdout.write.call_args_list)
+
+        # 已显示的 thread-1 被省略，未显示的 thread-2 保留
+        self.assertNotIn("ID:   thread-1", printed_str)
+        self.assertIn("ID:   thread-2", printed_str)
+        self.assertIn("already shown this session", printed_str)
+
+    def test_get_shown_thread_ids_empty_without_env(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(review.get_shown_thread_ids(), set())
+
+    @patch('review.os.path.exists', return_value=True)
+    @patch('review.read_session_jsonl')
+    def test_get_shown_thread_ids_parses_ids(self, mock_read, mock_exists):
+        # read_session_jsonl 返回逐事件对象；仅 tool/result 的嵌套 text 被扫描（ID 行来自命令输出）
+        mock_read.return_value = [
+            {"type": "tool/result", "data": {"message": {"content": [
+                {"content": [{"type": "text", "text": "=== Inline Review Threads ===\nID:   PRRT_abc123\nFile: a.py\n"}]},
+            ]}}},
+            {"type": "tool/result", "data": {"message": {"content": [
+                {"content": [{"type": "text", "text": "ID:   PRRT_def456\nFile: b.py\n"}]},
+            ]}}},
+            {"type": "assistant/message", "data": {"message": {"content": [
+                {"type": "text", "text": "ID:   PRRT_IGNORED\nThis is assistant text, not a tool output.\n"}]}},
+            },
+            {"type": "user/message", "data": {"content": "no thread id here"}},
+        ]
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertEqual(review.get_shown_thread_ids(), {"PRRT_abc123", "PRRT_def456"})
+
+    def test_omit_shown_threads_filters(self):
+        threads = [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}]
+        args = MagicMock()
+        args.all = False
+        visible, omitted = review.omit_shown_threads(threads, {"t1"}, args)
+        self.assertEqual([t["id"] for t in visible], ["t2", "t3"])
+        self.assertTrue(omitted)
+
+    def test_omit_shown_threads_all_flag_keeps_all(self):
+        threads = [{"id": "t1"}, {"id": "t2"}]
+        args = MagicMock()
+        args.all = True
+        visible, omitted = review.omit_shown_threads(threads, {"t1"}, args)
+        self.assertEqual([t["id"] for t in visible], ["t1", "t2"])
+        self.assertFalse(omitted)
+
+    def test_omit_shown_threads_no_overlap_no_omit(self):
+        threads = [{"id": "t1"}]
+        args = MagicMock()
+        args.all = False
+        visible, omitted = review.omit_shown_threads(threads, {"zzz"}, args)
+        self.assertEqual([t["id"] for t in visible], ["t1"])
+        self.assertFalse(omitted)
+
+    #endregion
+
+    #region Test cases for Session History reading
+
+    @patch('review.zstandard', None)
+    def test_read_session_jsonl_missing_dependency_exits(self):
+        with patch('sys.stderr') as mock_stderr:
+            with self.assertRaises(SystemExit):
+                review.read_session_jsonl("C:/fake/session.jsonl.zstd")
+            self.assertIn("zstandard", "".join(c[0][0] for c in mock_stderr.write.call_args_list))
 
     #endregion
 

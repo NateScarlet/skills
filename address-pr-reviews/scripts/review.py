@@ -7,6 +7,12 @@ import subprocess
 import sys
 import time
 
+# zstandard 用于解压会话记录文件，是可选但受支持的依赖（缺失时显式报错）
+try:
+    import zstandard
+except ImportError:
+    zstandard = None
+
 #region Rate Limit Handling
 
 REQUEST_DELAY_SECONDS = 1.0
@@ -298,6 +304,103 @@ def parse_todo_file(todo_file_path):
 
 #endregion
 
+#region Session History
+
+# DSH 将当前会话的事件流（含工具输出）记录在 DSH_SESSION_JSONL 指向的 zstd 压缩 JSONL 里。
+# review.py 通过这些历史识别本会话已经显示给 Agent 的线程，从而在重复调用时省略它们，节省 token。
+SESSION_JSONL_ENV = "DSH_SESSION_JSONL"
+THREAD_ID_PATTERN = re.compile(r"^ID:\s+(\S+)\s*$", re.MULTILINE)
+
+def read_session_jsonl(session_jsonl_path):
+    """解压 DSH 会话记录文件，返回逐事件的 JSON 对象列表。
+
+    DSH_SESSION_JSONL 是 zstd 压缩的 JSONL，每行一个事件。解压后按行解析为对象。
+    """
+    if zstandard is None:
+        sys.stderr.write(
+            f"Error: `zstandard` is required to read the session history file (`{SESSION_JSONL_ENV}`), "
+            "which is used to omit threads already shown this session. "
+            "Install it with: pip install zstandard\n"
+        )
+        sys.exit(1)
+    try:
+        dctx = zstandard.ZstdDecompressor()
+        # 会话文件可能没有 content-size 头，需用流式读取逐块解压
+        with open(session_jsonl_path, "rb") as f, dctx.stream_reader(f) as reader:
+            data = reader.read()
+        text = data.decode("utf-8", errors="replace")
+    except Exception as e:
+        sys.stderr.write(f"Error: Failed to read session history file '{session_jsonl_path}': {e}\n")
+        sys.exit(1)
+
+    events = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            events.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return events
+
+def _collect_texts(node):
+    """递归收集 JSON 里所有字符串类型的 'text' 字段值。
+
+    DSH 的工具输出以 {type:'text', text:'...'} 形式嵌套在事件里；json.loads 之后
+    text 字段是带真实换行的字符串，适合用正则匹配多行 ID 行。
+    """
+    if isinstance(node, dict):
+        if isinstance(node.get("text"), str):
+            yield node["text"]
+        for value in node.values():
+            yield from _collect_texts(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _collect_texts(value)
+
+def get_shown_thread_ids():
+    """返回本会话中已经显示给 Agent 的线程 ID 集合。
+
+    遍历 DSH_SESSION_JSONL 里所有工具输出（tool/result）的文本，提取 `ID:   <thread_id>` 行。
+    任何之前 overview/list 输出过的线程都会出现在历史里，因此会被识别为已显示。
+    环境变量不存在或文件不存在时返回空集（脚本在 DSH 之外运行时行为不变）。
+    """
+    session_jsonl = os.environ.get(SESSION_JSONL_ENV)
+    if not session_jsonl or not os.path.exists(session_jsonl):
+        return set()
+
+    events = read_session_jsonl(session_jsonl)
+    ids = set()
+    for event in events:
+        # 只有工具输出是 Agent 实际看到的内容；request/context 等事件体积大且不含线程输出
+        if event.get("type") != "tool/result":
+            continue
+        for text in _collect_texts(event):
+            ids.update(THREAD_ID_PATTERN.findall(text))
+    return ids
+
+def omit_shown_threads(filtered_threads, shown_thread_ids, args):
+    """过滤掉本会话已显示过的线程，并打印省略摘要；--all 时不过滤。
+
+    返回 (可见线程列表, 是否发生了省略)。过滤后若全部被省略，打印提示而不是
+    "No matching review comments found"，避免误导。
+    """
+    if args.all or not shown_thread_ids:
+        return filtered_threads, False
+
+    visible = [t for t in filtered_threads if t["id"] not in shown_thread_ids]
+    if len(visible) == len(filtered_threads):
+        return visible, False
+
+    omitted = len(filtered_threads) - len(visible)
+    if visible:
+        print(f"[Skipped {omitted} thread(s) already shown this session — use `--all` to see them.]")
+    else:
+        print(f"[All {omitted} thread(s) already shown this session — use `--all` to see them.]")
+    return visible, True
+
+#endregion
+
 #region Action: List
 
 def action_list(args):
@@ -493,7 +596,9 @@ def action_overview(args):
 
     # Filter and print threads using shared helpers
     filtered_threads = _filter_threads(threads, args)
-    _print_threads(filtered_threads, args)
+    # 默认省略本会话已经显示过的线程（节省重复输出），--all 强制全量
+    visible_threads, omitted = omit_shown_threads(filtered_threads, get_shown_thread_ids(), args)
+    _print_threads(visible_threads, args)
 
 #endregion
 
