@@ -25,6 +25,20 @@ def run_git(args, env=None, check=True):
         print(f"Error running git {' '.join(args)}: {e}", file=sys.stderr)
         sys.exit(1)
 
+def git_errors(stderr):
+    """Extract git error lines from stderr.
+
+    Git can exit 0 while reporting fatal problems on stderr (for example when the
+    sandbox denies creating the rebase state directory), so the exit code alone
+    is not sufficient to tell success from failure.
+    """
+    if not stderr:
+        return []
+    return [
+        line for line in stderr.splitlines()
+        if line.strip().startswith(('error:', 'fatal:'))
+    ]
+
 def is_git_repo():
     """Verify if the current directory is within a Git repository."""
     code, _, _ = run_git(['rev-parse', '--is-inside-work-tree'], check=False)
@@ -233,21 +247,37 @@ def cmd_rebase(target_branch, commands=None, todo_file=None):
             print(f"Pre-loaded {len(rewords)} custom commit messages for reword actions.")
         
     ret_code, stdout, stderr = run_git(git_args, env=env, check=False)
-    if ret_code == 0:
+    errors = git_errors(stderr)
+
+    # git 在致命失败（如沙箱拒绝写 rebase 状态目录）下仍可能退出 0 且只把错误写到 stderr，
+    # 因此成功必须同时满足：退出码为 0、stderr 无 error/fatal、且 rebase 未遗留在进行中状态
+    if ret_code == 0 and not errors and not is_rebasing():
         print("Rebase completed successfully!")
         if stdout:
             print(stdout)
-    else:
-        print(f"\nRebase paused (exit code {ret_code}). Conflicts detected or manual intervention needed.")
+        return
+
+    if errors:
+        print("\nRebase failed: git reported the following errors.", file=sys.stderr)
+        for line in errors:
+            print(f"  {line}", file=sys.stderr)
         if stdout:
             print(stdout)
         if stderr:
             print(stderr, file=sys.stderr)
-        print("\nNext steps:")
-        print("1. Run 'helper.py resolve' to view conflicts.")
-        print("2. Fix the conflicts in your editor.")
-        print("3. Run 'helper.py continue' to resume.")
-        sys.exit(ret_code)
+        sys.exit(1)
+
+    print(f"\nRebase paused (exit code {ret_code}). Conflicts detected or manual intervention needed.")
+    if stdout:
+        print(stdout)
+    if stderr:
+        print(stderr, file=sys.stderr)
+    print("\nNext steps:")
+    print("1. Run 'helper.py resolve' to view conflicts.")
+    print("2. Fix the conflicts in your editor.")
+    print("3. Run 'helper.py continue' to resume.")
+    # 退出码 0 但仍有 rebase 状态残留时流程未完成，不能以 0 退出
+    sys.exit(ret_code if ret_code != 0 else 1)
 
 def cmd_resolve():
     """Detect conflicts and display detailed conflict areas to assist resolution."""
@@ -342,17 +372,32 @@ def cmd_continue():
     env['GIT_SEQUENCE_EDITOR'] = 'true'
     
     code, stdout, stderr = run_git(['rebase', '--continue'], env=env, check=False)
-    if code == 0:
+    errors = git_errors(stderr)
+
+    # 同 cmd_rebase：--continue 也可能退出 0 却把错误只写到 stderr
+    if code == 0 and not errors and not is_rebasing():
         print("Rebase completed successfully!")
         if stdout:
             print(stdout)
-    else:
-        print(f"Rebase paused (exit code {code}). Another conflict may have been encountered or rebase completed.")
+        return
+
+    if errors:
+        print("\nRebase failed: git reported the following errors.", file=sys.stderr)
+        for line in errors:
+            print(f"  {line}", file=sys.stderr)
         if stdout:
             print(stdout)
         if stderr:
             print(stderr, file=sys.stderr)
-        sys.exit(code)
+        sys.exit(1)
+
+    print(f"Rebase paused (exit code {code}). Another conflict may have been encountered or rebase completed.")
+    if stdout:
+        print(stdout)
+    if stderr:
+        print(stderr, file=sys.stderr)
+    # 同 cmd_rebase：未完成时不能以 0 退出
+    sys.exit(code if code != 0 else 1)
 
 def cmd_abort():
     """Abort the current active rebase session."""
