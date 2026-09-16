@@ -24,7 +24,7 @@ def run_git(args: list[str], env: dict[str, str] | None = None, check: bool = Tr
     """Utility to run git commands with optional environment overrides."""
     try:
         result = subprocess.run(
-            ["git"] + args, capture_output=True, text=True, env=env, check=check
+            ["git"] + args, capture_output=True, text=True, encoding="utf-8", env=env, check=check
         )
         return result.returncode, result.stdout, result.stderr
     except subprocess.CalledProcessError as e:
