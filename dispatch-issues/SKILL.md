@@ -1,0 +1,150 @@
+---
+name: dispatch-issues
+description: Captain a queue of ready-for-agent issues — dispatch a fresh implementer subagent per issue, a separate reviewer after each, claim by self-assignment. Zero questions back.
+disable-model-invocation: true
+---
+
+# dispatch-issues
+
+You are the **captain**. You do not implement and you do not review — you dispatch subagents for both and keep the queue draining. Take every open `ready-for-agent` issue that is unassigned or assigned to you, and for each one either land it implemented-reviewed-committed, or flag it `needs-info`. Zero questions back.
+
+**Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. The reviewer is always a _different_ subagent than the implementer, so review never inherits the implementer's blind spots.
+
+**Core principle:** fresh implementer per issue + separate reviewer per issue + one batch-wide final review.
+
+**Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account (`@me`). Issues assigned to anyone else are not yours — skip them.
+
+**Claim marker:** claiming an issue = assigning it to `@me`. The `ready-for-agent` label stays on, so a claimed issue remains in the queue — that is what lets an interrupted run resume. A claim tells _other_ captains the issue is taken.
+
+## Steps
+
+### 1. Assemble the queue
+
+Fetch **all** open issues that are labelled `ready-for-agent` and either unassigned or assigned to you — not one.
+
+```pwsh
+$me = gh api user --jq .login
+gh issue list --state open --label ready-for-agent --limit 200 `
+  --json number,title,body,comments,assignees |
+  ConvertFrom-Json |
+  Where-Object { $_.assignees.Count -eq 0 -or ($_.assignees.login -contains $me) }
+```
+
+If the list is empty, exit.
+
+**Done when:** you hold the full queue, or confirmed it is empty and exited.
+
+### 2. Order the queue
+
+Order the issues yourself, best-drain-first:
+
+- **Dependencies first.** If an issue names another as its dependency, the dependency goes first.
+- **Blocked issues are skipped**, not ordered — note the blocker and move on.
+- Then small and self-contained first, so early commits land cleanly.
+
+**Done when:** every queued issue is either in the ordered sequence or skipped with a reason.
+
+### 3. Per issue — read and classify
+
+Read the full body and comments. The body is the spec; comments are advisory.
+
+Before dispatching, check the current unpushed state (`git log --oneline @{u}..HEAD`, or `git log` if there is no upstream): if a commit for this issue already exists there, the work is done — move on. The commit message carries the `Closes #<N>`, so the log tells you whether this issue was already handled.
+
+- **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment (with the disclaimer below) stating what's missing, advance. Removing the label here is a state change — the issue is no longer ready — not the dequeue signal (that is the assignment). Do not ask the user — asking stalls the whole queue on one issue.
+- **Blocked?** Skip, leave unassigned, advance. (It re-enters the queue on a later run once its blocker is done.)
+- **Ready?** Proceed.
+
+**Done when:** the issue is classified and, if not ready, handled and left behind.
+
+### 4. Dispatch the implementer
+
+Build the subagent's prompt fresh — it must not inherit your history. Give it:
+
+- the issue body + all comments verbatim
+- the relevant file tree and coding standards
+- the project's verification command
+- the report contract
+
+The implementer implements exactly what the issue specifies, writes tests, runs the verification command, commits with a conventional message ending in `Closes #<N>`, self-reviews, and reports back: what it did, tests + results, files changed, commits, concerns.
+
+**No sub-subagents.** The implementer never dispatches its own subagents — not helpers, and never a reviewer. Review comes from you, separately. A worker-spawned reviewer is a defect to flag, not rigor.
+
+**One implementer at a time.** Never run two implementers in parallel — they conflict.
+
+**Done when:** the implementer has reported back.
+
+### 5. Dispatch the reviewer
+
+Dispatch a **different** subagent — never the implementer, never yourself. Give it the issue's diff (its commit range), the issue body (the spec), and the coding standards. It runs the repo's `code-review` skill over the diff and returns a report: spec compliance, code quality, findings by severity, assessment.
+
+**Done when:** you hold the reviewer's report.
+
+### 6. Fix loop
+
+Enter the loop on a spec gap, any Critical/Important finding, or a confirmed real gap.
+
+- **Rounds 1–3:** resume the original implementer with the open findings verbatim — its context is intact.
+- **Rounds 4–5:** dispatch a fresh implementer on a more capable model — a loop that survives three resumes means the implementer cannot see its own problem.
+- **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only.
+
+Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewer lacks — record the ruling, and move on. Never fix findings yourself in the captain session.
+
+Minor findings: record and move on; they never enter the loop.
+
+**Done when:** the review is clean, or every open finding is parked with a recorded ruling at the cap.
+
+### 7. Claim the issue
+
+```pwsh
+gh issue edit <N> --add-assignee @me
+```
+
+That assignment is the claim — it tells other captains the issue is taken. Leave the `ready-for-agent` label in place. (The issue stays in _your_ queue by design; your ordered sequence from step 2 is what stops you re-processing it this run.)
+
+**Done when:** the issue is assigned to `@me`.
+
+### 8. Next issue
+
+Go to step 3 for the next issue in the ordered queue. When none remain, go to step 9.
+
+### 9. Final batch review
+
+Dispatch one final reviewer subagent (most capable available model) over the whole batch diff — from the state before the first issue. It catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
+
+**Done when:** the final review is clean, or its residuals are parked with rulings.
+
+### 10. Report
+
+Summarize: issues done (with commits), issues flagged `needs-info`, issues skipped/blocked, and every ruling you made.
+
+## Comment disclaimer
+
+Every comment posted while running must open with a disclaimer stating the problem belongs to the AI implementer, not the account owner — the reply goes out under the account, so it must be clear the account owner did not run into it. Write it in the language of the issue body. English template:
+
+```
+> *AI-generated comment — not from account owner.*
+```
+
+Follow it with the content in plain text.
+
+## Git
+
+Commit per issue (message ends in `Closes #<N>`). **Do not push. Do not rebase or reset.** Leave the history for the user to handle.
+
+## Pitfalls
+
+- **Context bleed.** A subagent that edits file A for its issue leaves a stale model for the next issue touching A. Commit per issue so each implementer starts fresh.
+- **Spec drift.** Triage tools may append AI summaries that add requirements the author never accepted. The issue body is the spec; comments are advisory.
+- **Silent dependencies.** When an issue cites a dependency that failed verification, downstream issues compile but the feature is half-wired. Note failed issues as a comment, keep them open, skip downstream issues that name them.
+- **Cross-cutting blindspots.** Per-issue review catches per-commit errors; errors spanning commits surface only in the step 9 sweep. Never substitute one for the other.
+
+## Rationalizations
+
+| Excuse                                                      | Reality                                                                                                |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| "I'll fix it myself, dispatching is overhead"               | Captain fixes pollute your context and skip review. Resume the implementer.                            |
+| "I'll review it myself, it's quick"                         | The reviewer must be a separate subagent, or review inherits the implementer's blind spots.            |
+| "The implementer spawned its own reviewer — free assurance" | A duplicate seat over the same diff. Review is _your_ dispatch; a worker-spawned reviewer is a defect. |
+| "One more round will converge"                              | Past the cap, rounds don't converge — the failure is structural. Adjudicate and move on.               |
+| "This finding is obviously wrong, I'll drop it"             | You adjudicate only at the cap, and every ruling is recorded. Silent discards are forbidden.           |
+| "The fix was small, skip the re-review"                     | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review.                   |
