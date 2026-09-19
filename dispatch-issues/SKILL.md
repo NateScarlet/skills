@@ -117,6 +117,15 @@ Dispatch one final reviewer subagent (most capable available model) over the who
 
 Summarize: issues done (with commits), issues flagged `needs-info`, issues skipped/blocked, and every ruling you made.
 
+## Dispatch discipline
+
+A dispatched subagent runs on its own. Your job is to wait for its report, not to babysit it.
+
+- **Do not poll.** After dispatching, do not keep checking whether it is done, and never open a fresh subagent just because output has not appeared yet. Some tasks legitimately spend a long time reading before they write anything — restarting on every quiet moment parks the work at the reading stage forever, and each restart throws away everything it had already read. It also quietly breaks the one-implementer rule: a replacement dispatched while the first is still running is two implementers in parallel.
+- **Wait in bounded stretches.** When you have no local work, wait in bounded stretches (five to ten minutes where the platform allows), then reconcile your live children — list them, chase any that finished without reporting. A bounded wait notices a genuinely lost child within minutes, without shredding a slow-but-working one.
+- **On output limit, send `continue`.** A subagent can hit its output ceiling and stop mid-task. When that happens, send it a `continue` message so it resumes from where it stopped. Do not open a replacement subagent, and do not finish the work yourself — both discard the context it built and skip the review gate.
+- **Restart only on real failure.** A restart is justified only when the subagent has clearly failed or is genuinely stuck — never when it is merely slow. When you do restart, read what it already produced first, so the new subagent starts from that work instead of from zero.
+
 ## Comment disclaimer
 
 Every comment posted while running must open with a disclaimer stating the problem belongs to the AI implementer, not the account owner — the reply goes out under the account, so it must be clear the account owner did not run into it. Write it in the language of the issue body. English template:
