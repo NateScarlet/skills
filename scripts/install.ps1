@@ -3,5 +3,5 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-. (Join-Path $PSScriptRoot "install-core.ps1")
+. (Join-Path $PSScriptRoot "_install.ps1")
 Install-DshSkills

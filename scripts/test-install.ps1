@@ -1,7 +1,7 @@
 # Install-DshSkills 的验证：不触碰 ~/.dsh，运行期夹具全部在 .scratch 下
 # 用法：pwsh -NoProfile -File scripts/test-install.ps1
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "install-core.ps1")
+. (Join-Path $PSScriptRoot "_install.ps1")
 
 # 夹具根目录按用户路径规则放项目 .scratch，与仓库测试脚本分离
 $fixtureRoot = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path ".scratch\2026-09-15-install-junction-tests"
