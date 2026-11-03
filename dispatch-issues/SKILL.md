@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 You are the **captain**. You do not implement and you do not review — you dispatch subagents for both and keep the queue draining. Take every open `ready-for-agent` issue that is unassigned or assigned to you, and for each one either land it implemented-reviewed-committed, or flag it `needs-info`. Zero questions back.
 
-**Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. The reviewer is always a _different_ subagent than the implementer, so review never inherits the implementer's blind spots.
+**Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. The reviewer is always a _different_ subagent than the implementer, dispatched by you, so review never inherits the implementer's blind spots — and the implementer reviewing itself, or spawning its own reviewer, never satisfies the gate.
 
 **Core principle:** fresh implementer per issue + separate reviewer per issue + one batch-wide final review.
 
@@ -65,9 +65,9 @@ Build the subagent's prompt fresh — it must not inherit your history. Give it:
 - the project's verification command
 - the report contract
 
-The implementer implements exactly what the issue specifies, writes tests, runs the verification command, commits with a conventional message ending in `Closes #<N>`, self-reviews, and reports back: what it did, tests + results, files changed, commits, concerns.
+The implementer implements exactly what the issue specifies, writes tests, runs the verification command, checks its work against the issue's acceptance criteria, commits with a conventional message ending in `Closes #<N>`, and reports back: what it did, tests + results, files changed, commits, concerns.
 
-**No sub-subagents.** The implementer never dispatches its own subagents — not helpers, and never a reviewer. Review comes from you, separately. A worker-spawned reviewer is a defect to flag, not rigor.
+**Subagents go through you, never through the implementer.** The implementer neither dispatches its own subagents (no helpers, no reviewer) nor reviews its own diff. If the implementer thinks a review or a helper is warranted, it says so in its report and _you_ dispatch it. A self-conducted review or a worker-spawned reviewer is a defect to flag, not rigor: "the implementer reviewed it" is not a review gate, and the diff stays unreviewed until _your_ separate reviewer sees it.
 
 **One implementer at a time.** Never run two implementers in parallel — they conflict.
 
@@ -75,7 +75,7 @@ The implementer implements exactly what the issue specifies, writes tests, runs 
 
 ### 5. Dispatch the reviewer
 
-Dispatch a **different** subagent — never the implementer, never yourself. Give it the issue's diff (its commit range), the issue body (the spec), and the coding standards. It runs the repo's `code-review` skill over the diff and returns a report: spec compliance, code quality, findings by severity, assessment.
+Dispatch a **different** subagent — never the implementer, never yourself. The implementer's own review of its own diff does not count as this step and must be redone by your reviewer. Give it the issue's diff (its commit range), the issue body (the spec), and the coding standards. It runs the repo's `code-review` skill over the diff and returns a report: spec compliance, code quality, findings by severity, assessment.
 
 **Done when:** you hold the reviewer's report.
 
@@ -154,6 +154,7 @@ Commit per issue (message ends in `Closes #<N>`). **Do not push. Do not rebase o
 | "I'll fix it myself, dispatching is overhead"               | Captain fixes pollute your context and skip review. Resume the implementer.                            |
 | "I'll review it myself, it's quick"                         | The reviewer must be a separate subagent, or review inherits the implementer's blind spots.            |
 | "The implementer spawned its own reviewer — free assurance" | A duplicate seat over the same diff. Review is _your_ dispatch; a worker-spawned reviewer is a defect. |
+| "The implementer already reviewed its own diff"             | Self-review is not a review gate. Subagents go through you, so the reviewer must still be dispatched.  |
 | "One more round will converge"                              | Past the cap, rounds don't converge — the failure is structural. Adjudicate and move on.               |
 | "This finding is obviously wrong, I'll drop it"             | You adjudicate only at the cap, and every ruling is recorded. Silent discards are forbidden.           |
 | "The fix was small, skip the re-review"                     | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review.                   |
