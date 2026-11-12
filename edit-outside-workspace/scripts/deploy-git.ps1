@@ -1,32 +1,23 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-把 .scratch worktree 中的改动提交并合并回 workspace 外的 git 仓库。
+把 .scratch worktree 里已提交的改动合并进 workspace 外仓库的当前分支。
 
 .DESCRIPTION
-提交 worktree 中全部改动（含未跟踪的新文件），再以 --no-ff 合并到仓库当前分支。
-合并失败不做任何清理；成功后打印清理 worktree 与分支的命令，由用户决定是否执行。
+只做部署：校验来源没有未提交改动、来源 HEAD 领先目标当前分支后，以 --no-ff 合并来源的 HEAD 提交。
+不创建提交，也不要求来源检出分支。
+来源与目标必须属于同一个仓库；目标处于 detached HEAD 时中止，因为合并没有落到任何分支上。
+合并失败不做任何清理；成功后打印合并提交与清理 worktree 的命令。
 #>
 [CmdletBinding()]
 param(
-    # workspace 外的仓库根
+    # workspace 内 .scratch 下的 worktree
     [Parameter(Mandatory)]
-    [string]$Repo,
+    [string]$Source,
 
-    # worktree 里的分支
+    # workspace 外的仓库目录
     [Parameter(Mandatory)]
-    [string]$Branch,
-
-    # workspace 内的 worktree 路径
-    [Parameter(Mandatory)]
-    [string]$Worktree,
-
-    # worktree 改动的提交消息
-    [Parameter(Mandatory)]
-    [string]$Message,
-
-    # 仓库应处的分支；与执行时不一致则中止，防止合并到错误分支
-    [string]$ExpectedBranch
+    [string]$Target
 )
 
 Set-StrictMode -Version Latest
@@ -62,69 +53,52 @@ function Resolve-GitPath {
 }
 
 # #region 前置校验
-$repoRoot = [System.IO.Path]::GetFullPath((Read-GitOutput @('-C', $Repo, 'rev-parse', '--show-toplevel')))
-$worktreeRoot = [System.IO.Path]::GetFullPath((Read-GitOutput @('-C', $Worktree, 'rev-parse', '--show-toplevel')))
+$sourceRoot = [System.IO.Path]::GetFullPath((Read-GitOutput @('-C', $Source, 'rev-parse', '--show-toplevel')))
+$targetRoot = [System.IO.Path]::GetFullPath((Read-GitOutput @('-C', $Target, 'rev-parse', '--show-toplevel')))
 
-# 同一个仓库的 worktree 共享 common dir；不共享说明 Worktree 不属于 Repo
-$repoCommon = Resolve-GitPath $repoRoot (Read-GitOutput @('-C', $repoRoot, 'rev-parse', '--git-common-dir'))
-$worktreeCommon = Resolve-GitPath $worktreeRoot (Read-GitOutput @('-C', $worktreeRoot, 'rev-parse', '--git-common-dir'))
-if ($repoCommon -ine $worktreeCommon) {
-    throw "Worktree 不属于 Repo：$worktreeRoot"
+if ($sourceRoot -ieq $targetRoot) {
+    throw "Source 与 Target 是同一个工作树：$sourceRoot"
 }
 
-$worktreeBranch = Read-GitOutput @('-C', $worktreeRoot, 'branch', '--show-current')
-if ($worktreeBranch -ne $Branch) {
-    throw "Worktree 当前分支是 '$worktreeBranch'，不是 '$Branch'"
+# 同一个仓库的 worktree 共享 common dir；不共享说明 Source 与 Target 不是同一个仓库
+$sourceCommon = Resolve-GitPath $sourceRoot (Read-GitOutput @('-C', $sourceRoot, 'rev-parse', '--git-common-dir'))
+$targetCommon = Resolve-GitPath $targetRoot (Read-GitOutput @('-C', $targetRoot, 'rev-parse', '--git-common-dir'))
+if ($sourceCommon -ine $targetCommon) {
+    throw "Source 与 Target 不属于同一个仓库：$sourceRoot / $targetRoot"
 }
 
-$repoBranch = Read-GitOutput @('-C', $repoRoot, 'branch', '--show-current')
-if ([string]::IsNullOrEmpty($repoBranch)) {
-    throw 'Repo 处于 detached HEAD，无法确定合并目标'
-}
-if ($PSBoundParameters.ContainsKey('ExpectedBranch') -and $repoBranch -ne $ExpectedBranch) {
-    throw "Repo 当前分支是 '$repoBranch'，与预期的 '$ExpectedBranch' 不一致；确认后再部署"
+# 只合并已提交内容：来源里未提交的改动不会随合并落地，静默忽略会让人误以为部署了核对过的内容
+$sourceStatus = Read-GitOutput @('-C', $sourceRoot, 'status', '--porcelain')
+if ($sourceStatus -ne '') {
+    throw "Source 有未提交的改动，先提交再部署：`n$sourceStatus"
 }
 
-& git -C $repoRoot rev-parse --verify --quiet "refs/heads/$Branch" | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "分支不存在：$Branch"
+$targetBranch = Read-GitOutput @('-C', $targetRoot, 'branch', '--show-current')
+if ([string]::IsNullOrEmpty($targetBranch)) {
+    throw 'Target 处于 detached HEAD，合并没有落到任何分支上；先检出目标分支再部署'
 }
-# #endregion
 
-# #region 提交 worktree 改动
-Invoke-Git @('-C', $worktreeRoot, 'add', '-A')
+$sourceHead = Read-GitOutput @('-C', $sourceRoot, 'rev-parse', 'HEAD')
 
-& git -C $worktreeRoot diff --cached --quiet
-if ($LASTEXITCODE -eq 1) {
-    Invoke-Git @('-C', $worktreeRoot, 'commit', '--no-gpg-sign', '-m', $Message)
-}
-elseif ($LASTEXITCODE -eq 0) {
-    # 没有可提交的改动时，分支上必须已有提交，否则没有可部署内容
-    $ahead = Read-GitOutput @('-C', $repoRoot, 'rev-list', '--count', "$repoBranch..$Branch")
-    if ($ahead -eq '0') {
-        throw "Worktree 没有改动，也没有领先 $repoBranch 的提交，无需部署"
-    }
-    Write-Output 'Worktree 没有未提交改动，直接合并已有提交'
-}
-else {
-    throw "git diff 失败（exit $LASTEXITCODE）"
+$ahead = Read-GitOutput @('-C', $targetRoot, 'rev-list', '--count', "$targetBranch..$sourceHead")
+if ($ahead -eq '0') {
+    throw "没有可部署的内容：$sourceHead 没有领先目标分支 '$targetBranch' 的提交"
 }
 # #endregion
 
 # #region 合并
-& git -C $repoRoot merge --no-ff $Branch
+& git -C $targetRoot merge --no-ff $sourceHead
 if ($LASTEXITCODE -ne 0) {
     throw "合并失败（exit $LASTEXITCODE）。仓库可能处于冲突状态，由用户解决后重试"
 }
 # #endregion
 
-$mergeCommit = Read-GitOutput @('-C', $repoRoot, 'log', '-1', '--format=%H')
+$mergeCommit = Read-GitOutput @('-C', $targetRoot, 'log', '-1', '--format=%H')
 
-Write-Output "Repo: $repoRoot"
-Write-Output "Merged branch: $Branch"
-Write-Output "Target branch: $repoBranch"
+Write-Output "Repo: $targetRoot"
+Write-Output "Source commit: $sourceHead"
+Write-Output "Target branch: $targetBranch"
 Write-Output "Merge commit: $mergeCommit"
 Write-Output ''
 Write-Output '确认合并无误后，由用户执行清理：'
-Write-Output ('  git -C "{0}" worktree remove --force "{1}"' -f $repoRoot, $worktreeRoot)
-Write-Output ('  git -C "{0}" branch -d "{1}"' -f $repoRoot, $Branch)
+Write-Output ('  git -C "{0}" worktree remove --force "{1}"' -f $targetRoot, $sourceRoot)
