@@ -18,7 +18,7 @@ Use when the issue is filed against a repository you own or maintain yourself, s
 
 ## Triage it
 
-Run the `triage` skill on the newly created issue with these overrides:
+Read `~/.agents/skills/triage/SKILL.md` and follow its process on the newly created issue, with these overrides:
 
 - Skip the verification step entirely.
 - Never apply `needs-info` — it is not a valid state for your own issues.
