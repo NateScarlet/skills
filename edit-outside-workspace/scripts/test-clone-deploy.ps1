@@ -1,0 +1,406 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+验证 clone.ps1 与 deploy.ps1 的两条路由及失败分支。
+
+.DESCRIPTION
+仓库、克隆与备份都建在 workspace 的 .scratch/tests-clone-deploy/run-<时间戳> 下，运行后保留；
+文件模式的备份落在伪造工作区 fake-ws/.trash，不污染真实工作区的 .trash。
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$pwshExe = (Get-Process -Id $PID).Path
+$skillDir = Split-Path -Parent $PSScriptRoot
+$cloneScript = Join-Path $PSScriptRoot 'clone.ps1'
+$deployScript = Join-Path $PSScriptRoot 'deploy.ps1'
+
+$workspaceRoot = (& git -C $skillDir rev-parse --show-toplevel 2>$null | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($workspaceRoot)) {
+    throw "无法从技能目录定位 workspace：$skillDir"
+}
+$runRoot = Join-Path $workspaceRoot ('.scratch\tests-clone-deploy\run-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
+
+# 伪造工作区：deploy-file 的备份目录由来源路径里的 .scratch 推导，这样备份只落在 run 目录
+$fakeWorkspace = Join-Path $runRoot 'fake-ws'
+New-Item -ItemType Directory -Force -Path $fakeWorkspace | Out-Null
+
+$results = [System.Collections.Generic.List[object]]::new()
+
+function Invoke-SkillScript {
+    # CeilingDirectory 模拟不受 git 管理的目录树：run 目录整体位于 skills 仓库内，
+    # 不设上限时脚本会把测试用的 Target 判定成 git 仓库
+    param([string]$ScriptPath, [string[]]$Arguments, [string]$CeilingDirectory)
+
+    $previousCeiling = $env:GIT_CEILING_DIRECTORIES
+    $env:GIT_CEILING_DIRECTORIES = $CeilingDirectory
+    try {
+        $output = & $pwshExe -NoProfile -File $ScriptPath @Arguments 2>&1
+        return [pscustomobject]@{
+            ExitCode = $LASTEXITCODE
+            Output   = ($output -join "`n")
+        }
+    }
+    finally {
+        $env:GIT_CEILING_DIRECTORIES = $previousCeiling
+    }
+}
+
+function Read-GitOutput {
+    param([string[]]$Arguments)
+
+    $output = & git @Arguments 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "git 命令失败（exit $LASTEXITCODE）：git $($Arguments -join ' ')"
+    }
+    return ($output -join "`n").Trim()
+}
+
+function Assert-That {
+    param([bool]$Condition, [string]$Message)
+
+    if (-not $Condition) { throw $Message }
+}
+
+function Assert-Equal {
+    param([string]$Actual, [string]$Expected, [string]$Label)
+
+    if ($Actual -cne $Expected) {
+        throw "$Label 不一致：期望 [$Expected]，实际 [$Actual]"
+    }
+}
+
+function Assert-OutputContains {
+    # 子进程输出会按控制台宽度换行（续行带 "|" 前缀，还可能带颜色转义），比较前去掉这些格式噪声
+    param([string]$Output, [string]$Text)
+
+    $compactOutput = $Output -replace "`e\[[0-9;]*[A-Za-z]", '' -replace '[\s|]', ''
+    $compactText = $Text -replace '[\s|]', ''
+    if (-not $compactOutput.Contains($compactText)) {
+        throw "输出缺少 [$Text]：$Output"
+    }
+}
+
+function New-TestRepo {
+    param([string]$Path)
+
+    & git init --quiet --initial-branch=main $Path 2>$null
+    Assert-That ($LASTEXITCODE -eq 0) "git init 失败：$Path"
+    & git -C $Path config user.name probe 2>$null
+    & git -C $Path config user.email probe@example.com 2>$null
+    Set-Content -LiteralPath (Join-Path $Path 'conf.txt') -Value 'v1' -Encoding utf8
+    # 标记内容带上路径，避免两个测试仓库产生相同的提交哈希（会让「不相关仓库」用例失真）
+    Set-Content -LiteralPath (Join-Path $Path 'marker.txt') -Value $Path -Encoding utf8
+    & git -C $Path add -A 2>$null
+    & git -C $Path commit --quiet --no-gpg-sign -m 'init' 2>$null
+    Assert-That ($LASTEXITCODE -eq 0) "初始提交失败：$Path"
+}
+
+function New-ScratchCase {
+    param([string]$Name)
+
+    $caseDir = Join-Path $fakeWorkspace ".scratch\$Name"
+    New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+    return $caseDir
+}
+
+function Write-CloneCommit {
+    param([string]$ClonePath, [string]$Content)
+
+    Set-Content -LiteralPath (Join-Path $ClonePath 'conf.txt') -Value $Content -Encoding utf8
+    & git -C $ClonePath switch --quiet -c ("agent/$([System.IO.Path]::GetFileName($ClonePath))") 2>$null
+    Assert-That ($LASTEXITCODE -eq 0) "在克隆里建工作分支失败：$ClonePath"
+    & git -C $ClonePath commit --quiet --no-gpg-sign -am "update conf" 2>$null
+    Assert-That ($LASTEXITCODE -eq 0) "在克隆里提交失败：$ClonePath"
+}
+
+function Test-Case {
+    param([string]$Name, [scriptblock]$Body)
+
+    try {
+        & $Body
+        $results.Add([pscustomobject]@{ Name = $Name; Ok = $true; Detail = '' })
+        Write-Output "PASS  $Name"
+    }
+    catch {
+        $results.Add([pscustomobject]@{ Name = $Name; Ok = $false; Detail = $_.Exception.Message })
+        Write-Output "FAIL  $Name"
+        Write-Output "      $($_.Exception.Message)"
+    }
+}
+
+# #region clone.ps1
+Test-Case 'clone-copies-free-file' {
+    $caseDir = New-ScratchCase 'clone-free-file'
+    $source = Join-Path $caseDir 'source.txt'
+    Set-Content -LiteralPath $source -Value 'hello' -Encoding utf8
+    $target = Join-Path $caseDir 'sub\copy.txt'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', $source, '-Target', $target) -CeilingDirectory $runRoot
+    Assert-Equal ([string]$result.ExitCode) '0' '退出码'
+    Assert-That (Test-Path -LiteralPath $target -PathType Leaf) '副本文件不存在'
+    Assert-Equal (Get-Content -LiteralPath $target -Raw) (Get-Content -LiteralPath $source -Raw) '副本内容'
+    Assert-OutputContains -Output $result.Output -Text 'Mode: file'
+}
+
+Test-Case 'clone-rejects-existing-target' {
+    $caseDir = New-ScratchCase 'clone-existing-target'
+    $source = Join-Path $caseDir 'source.txt'
+    Set-Content -LiteralPath $source -Value 'hello' -Encoding utf8
+    $target = Join-Path $caseDir 'copy.txt'
+    Set-Content -LiteralPath $target -Value 'occupied' -Encoding utf8
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', $source, '-Target', $target) -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) 'Target 已存在时应当失败'
+    Assert-Equal ((Get-Content -LiteralPath $target -Raw).Trim()) 'occupied' '已存在的 Target 不应被改写'
+}
+
+Test-Case 'clone-shallow-clones-git-repo' {
+    $caseDir = New-ScratchCase 'clone-repo'
+    $repo = Join-Path $runRoot 'repos\clone-repo'
+    New-TestRepo $repo
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'v2' -Encoding utf8
+    & git -C $repo commit --quiet --no-gpg-sign -am 'second' 2>$null
+    $clone = Join-Path $caseDir 'clone'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: git'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'true' '浅克隆标记'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-list', '--count', 'HEAD')) '1' '克隆历史长度'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'branch', '--show-current')) 'main' '克隆检出的分支'
+    Assert-OutputContains -Output $result.Output -Text ('Work path: ' + $clone)
+}
+
+Test-Case 'clone-file-inside-repo-clones-repo' {
+    $caseDir = New-ScratchCase 'clone-file-in-repo'
+    $repo = Join-Path $runRoot 'repos\clone-file-in-repo'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', (Join-Path $repo 'conf.txt'), '-Target', $clone)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'true' '浅克隆标记'
+    Assert-OutputContains -Output $result.Output -Text ('Work path: ' + (Join-Path $clone 'conf.txt'))
+}
+
+Test-Case 'clone-rejects-non-git-directory' {
+    $caseDir = New-ScratchCase 'clone-non-git-dir'
+    $sourceDir = Join-Path $caseDir 'plain'
+    New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', $sourceDir, '-Target', (Join-Path $caseDir 'clone')) -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) '非 git 目录应当失败'
+    Assert-OutputContains -Output $result.Output -Text '不受 git 管理'
+}
+# #endregion
+
+# #region deploy.ps1 - 文件模式
+Test-Case 'deploy-file-backups-and-overwrites' {
+    $caseDir = New-ScratchCase 'deploy-file'
+    $target = Join-Path $fakeWorkspace 'original.txt'
+    Set-Content -LiteralPath $target -Value 'original' -Encoding utf8
+    $source = Join-Path $caseDir 'original.txt'
+    Set-Content -LiteralPath $source -Value 'updated' -Encoding utf8
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $source, '-Target', $target) -CeilingDirectory $runRoot
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: file'
+    Assert-Equal ((Get-Content -LiteralPath $target -Raw).Trim()) 'updated' '部署后内容'
+    $backups = @(Get-ChildItem -LiteralPath (Join-Path $fakeWorkspace '.trash') -File)
+    Assert-Equal ([string]$backups.Count) '1' '备份文件数量'
+    Assert-Equal ((Get-Content -LiteralPath $backups[0].FullName -Raw).Trim()) 'original' '备份内容'
+    Assert-OutputContains -Output $result.Output -Text $backups[0].Name
+}
+
+Test-Case 'deploy-file-creates-missing-target' {
+    $caseDir = New-ScratchCase 'deploy-file-new'
+    $target = Join-Path $fakeWorkspace 'created.txt'
+    $source = Join-Path $caseDir 'created.txt'
+    Set-Content -LiteralPath $source -Value 'brand new' -Encoding utf8
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $source, '-Target', $target) -CeilingDirectory $runRoot
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-Equal ((Get-Content -LiteralPath $target -Raw).Trim()) 'brand new' '新建内容'
+    Assert-OutputContains -Output $result.Output -Text 'Backup: none'
+}
+
+Test-Case 'deploy-file-rejects-source-outside-scratch' {
+    # run 目录本身在 .scratch 下，这里用系统临时目录充当「不在 .scratch 下」的来源
+    $caseDir = Join-Path ([System.IO.Path]::GetTempPath()) ('deploy-stray-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $caseDir | Out-Null
+    $source = Join-Path $caseDir 'stray.txt'
+    Set-Content -LiteralPath $source -Value 'x' -Encoding utf8
+    $target = Join-Path $fakeWorkspace 'stray-target.txt'
+    Set-Content -LiteralPath $target -Value 'keep' -Encoding utf8
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $source, '-Target', $target) -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) '来源不在 .scratch 下时应当失败'
+    Assert-Equal ((Get-Content -LiteralPath $target -Raw).Trim()) 'keep' '失败的部署不应改动目标'
+}
+# #endregion
+
+# #region deploy.ps1 - git 模式
+Test-Case 'deploy-git-merges-clone-commit' {
+    $caseDir = New-ScratchCase 'deploy-git'
+    $repo = Join-Path $runRoot 'repos\deploy-git'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'deployed'
+    $sourceHead = Read-GitOutput @('-C', $clone, 'rev-parse', 'HEAD')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: git'
+    $parents = (Read-GitOutput @('-C', $repo, 'log', '-1', '--format=%P')) -split '\s+'
+    Assert-Equal ([string]$parents.Count) '2' '合并提交的父提交数量'
+    Assert-Equal $parents[1] $sourceHead '合并提交的第二父提交'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $repo 'conf.txt') -Raw).Trim()) 'deployed' '目标工作树内容'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'status', '--porcelain')) '' '目标工作树应当干净'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', '--is-shallow-repository')) 'false' '目标仓库不应变成浅仓库'
+    Assert-OutputContains -Output $result.Output -Text $sourceHead
+}
+
+Test-Case 'deploy-git-rejects-nothing-to-deploy' {
+    $caseDir = New-ScratchCase 'deploy-git-empty'
+    $repo = Join-Path $runRoot 'repos\deploy-git-empty'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    $headBefore = Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-That ($result.ExitCode -ne 0) '没有新提交时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '没有可部署的内容'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')) $headBefore '目标 HEAD 不应变化'
+}
+
+Test-Case 'deploy-git-rejects-dirty-source' {
+    $caseDir = New-ScratchCase 'deploy-git-dirty'
+    $repo = Join-Path $runRoot 'repos\deploy-git-dirty'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'committed'
+    Set-Content -LiteralPath (Join-Path $clone 'conf.txt') -Value 'uncommitted' -Encoding utf8
+    $headBefore = Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-That ($result.ExitCode -ne 0) '来源有未提交改动时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '未提交'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')) $headBefore '目标 HEAD 不应变化'
+}
+
+Test-Case 'deploy-git-rejects-detached-target' {
+    $caseDir = New-ScratchCase 'deploy-git-detached'
+    $repo = Join-Path $runRoot 'repos\deploy-git-detached'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'deployed'
+    & git -C $repo checkout --quiet --detach HEAD 2>$null
+    Assert-That ($LASTEXITCODE -eq 0) '目标仓库切到 detached HEAD 失败'
+    $headBefore = Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-That ($result.ExitCode -ne 0) '目标处于 detached HEAD 时应当失败'
+    Assert-OutputContains -Output $result.Output -Text 'detached'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')) $headBefore '目标 HEAD 不应变化'
+}
+
+Test-Case 'deploy-git-merges-when-target-advanced' {
+    $caseDir = New-ScratchCase 'deploy-git-advanced'
+    $repo = Join-Path $runRoot 'repos\deploy-git-advanced'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'from clone'
+    Set-Content -LiteralPath (Join-Path $repo 'other.txt') -Value 'from repo' -Encoding utf8
+    & git -C $repo add -A 2>$null
+    & git -C $repo commit --quiet --no-gpg-sign -m 'repo advanced' 2>$null
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $repo 'conf.txt') -Raw).Trim()) 'from clone' '克隆改动落地'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $repo 'other.txt') -Raw).Trim()) 'from repo' '目标原有改动保留'
+    $parents = (Read-GitOutput @('-C', $repo, 'log', '-1', '--format=%P')) -split '\s+'
+    Assert-Equal ([string]$parents.Count) '2' '合并提交的父提交数量'
+}
+
+Test-Case 'deploy-git-routes-file-target-inside-repo' {
+    $caseDir = New-ScratchCase 'deploy-git-file-target'
+    $repo = Join-Path $runRoot 'repos\deploy-git-file-target'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', (Join-Path $repo 'conf.txt'), '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'edited in clone'
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', (Join-Path $repo 'conf.txt'))
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: git'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $repo 'conf.txt') -Raw).Trim()) 'edited in clone' '目标文件内容'
+    $parents = (Read-GitOutput @('-C', $repo, 'log', '-1', '--format=%P')) -split '\s+'
+    Assert-Equal ([string]$parents.Count) '2' '合并提交的父提交数量'
+}
+
+Test-Case 'deploy-git-rejects-unrelated-source' {
+    $caseDir = New-ScratchCase 'deploy-git-unrelated'
+    $targetRepo = Join-Path $runRoot 'repos\deploy-git-unrelated-target'
+    $sourceRepo = Join-Path $runRoot 'repos\deploy-git-unrelated-source'
+    New-TestRepo $targetRepo
+    New-TestRepo $sourceRepo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $sourceRepo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'unrelated'
+    $headBefore = Read-GitOutput @('-C', $targetRepo, 'rev-parse', 'HEAD')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $targetRepo)
+    Assert-That ($result.ExitCode -ne 0) '来源与目标不相关时应当失败'
+    # 首次 fetch 可能被 git 以浅克隆边界不可更新的理由拒绝，第二次才会走到共同历史校验
+    $retry = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $targetRepo)
+    Assert-That ($retry.ExitCode -ne 0) '重试仍应失败'
+    Assert-OutputContains -Output $retry.Output -Text '共同历史'
+    Assert-Equal (Read-GitOutput @('-C', $targetRepo, 'rev-parse', 'HEAD')) $headBefore '目标 HEAD 不应变化'
+}
+
+Test-Case 'deploy-git-reports-merge-conflict' {
+    $caseDir = New-ScratchCase 'deploy-git-conflict'
+    $repo = Join-Path $runRoot 'repos\deploy-git-conflict'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+    $cloneResult = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Write-CloneCommit -ClonePath $clone -Content 'from clone'
+    # 目标仓库同时改同一个文件，合并必然冲突
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'from repo' -Encoding utf8
+    & git -C $repo commit --quiet --no-gpg-sign -am 'repo edit' 2>$null
+    $headBefore = Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')
+    $targetDir = Read-GitOutput @('-C', $repo, 'rev-parse', '--absolute-git-dir')
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $clone, '-Target', $repo)
+    Assert-That ($result.ExitCode -ne 0) '合并冲突时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '冲突'
+    Assert-OutputContains -Output $result.Output -Text 'merge --abort'
+    Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')) $headBefore '冲突时目标 HEAD 不应前进'
+    Assert-That (Test-Path -LiteralPath (Join-Path $targetDir 'MERGE_HEAD')) '冲突现场应留给用户处理'
+}
+# #endregion
+
+$failed = @($results | Where-Object { -not $_.Ok })
+Write-Output ''
+Write-Output ("合计 {0} 个用例，通过 {1}，失败 {2}" -f $results.Count, ($results.Count - $failed.Count), $failed.Count)
+Write-Output "运行目录：$runRoot"
+if ($failed.Count -gt 0) { exit 1 }
+
