@@ -1,0 +1,27 @@
+---
+name: create-and-triage-issue
+description: Create an issue and triage it in the same pass, for repositories you own — no verification step, never parked in needs-info, every open question goes straight to the user.
+disable-model-invocation: true
+---
+
+# create-and-triage-issue
+
+Use when the issue is filed against a repository you own or maintain yourself, so the reporter and the maintainer are the same person. The waiting states built for outside reporters do not apply.
+
+**Core principle:** there is no information gap to wait on — anything unclear is settled with the user in this session.
+
+## Create the issue
+
+- Draft the title and body first, then write the body to a file and pass it by file rather than escaping multi-line text on the command line.
+- Publish the issue to the issue tracker, following the tracker config for how an issue is created.
+- Every issue and comment published during this skill starts with the AI disclosure the `triage` skill requires.
+
+## Triage it
+
+Run the `triage` skill on the newly created issue with these overrides:
+
+- Skip the verification step entirely.
+- Never apply `needs-info` — it is not a valid state for your own issues.
+- Wherever the `triage` flow would ask the reporter for more information, ask the user directly in this session instead, then continue from the answer. The grilling step still applies, and its questions go to the user.
+
+Finish with the issue in exactly one of `ready-for-agent`, `ready-for-human`, or `wontfix`, and `needs-triage` removed.
