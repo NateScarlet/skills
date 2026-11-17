@@ -767,5 +767,382 @@ class TestThreadHelper(unittest.TestCase):
 
     #endregion
 
+class TestNewFeedbackDetection(unittest.TestCase):
+    """工作期间新增反馈检测：通过纯函数接缝验证，不依赖 GraphQL/会话历史实现细节。"""
+
+    #region Fixtures
+
+    def _comment(self, cid, body, created, author="reviewer"):
+        return {"id": cid, "body": body, "author": {"login": author}, "createdAt": created}
+
+    def _thread(self, tid, comments, path="file.py", line=10, **extra):
+        thread = {"id": tid, "path": path, "line": line, "comments": {"nodes": comments}}
+        thread.update(extra)
+        return thread
+
+    #endregion
+
+    #region Seam 1: _collect_new_feedback
+
+    def test_collect_no_new_when_all_comments_precede_baseline(self):
+        threads = [self._thread("t1", [self._comment("c1", "Fix this", "2026-01-01T10:00:00Z")])]
+        items = review._collect_new_feedback(threads, [], "2026-01-01T12:00:00Z")
+        self.assertEqual(items, [])
+
+    def test_collect_new_inline_comment_reports_identity_location_author_time_body(self):
+        comment = self._comment("c1", "Fix this bug", "2026-01-01T13:00:00Z")
+        threads = [self._thread("t1", [comment], path="a.py", line=5)]
+        items = review._collect_new_feedback(threads, [], "2026-01-01T12:00:00Z")
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["kind"], "inline")
+        self.assertEqual(item["thread_id"], "t1")
+        self.assertEqual(item["id"], "c1")
+        self.assertEqual(item["location"], "a.py:5")
+        self.assertEqual(item["author"], "reviewer")
+        self.assertEqual(item["createdAt"], "2026-01-01T13:00:00Z")
+        self.assertEqual(item["body"], "Fix this bug")
+
+    def test_collect_comment_appended_to_existing_thread_is_new(self):
+        old = self._comment("c0", "Old review note", "2026-01-01T09:00:00Z")
+        appended = self._comment("c1", "Additional note", "2026-01-01T13:00:00Z")
+        threads = [self._thread("t1", [old, appended])]
+        items = review._collect_new_feedback(threads, [], "2026-01-01T12:00:00Z")
+        self.assertEqual([i["id"] for i in items], ["c1"])
+
+    def test_collect_inline_thread_with_later_robot_reply_is_processed(self):
+        feedback = self._comment("c1", "Please fix", "2026-01-01T13:00:00Z")
+        reply = self._comment("c2", "🤖 Fixed in commit abc.", "2026-01-01T14:00:00Z", author="NateScarlet")
+        threads = [self._thread("t1", [feedback, reply])]
+        items = review._collect_new_feedback(threads, [], "2026-01-01T12:00:00Z")
+        self.assertEqual(items, [])
+
+    def test_collect_resolved_status_does_not_suppress_reminder(self):
+        feedback = self._comment("c1", "Please fix", "2026-01-01T13:00:00Z")
+        threads = [self._thread("t1", [feedback], isResolved=True)]
+        items = review._collect_new_feedback(threads, [], "2026-01-01T12:00:00Z")
+        self.assertEqual(len(items), 1)
+
+    def test_collect_global_comment_new_and_processed(self):
+        # g0 已有 🤖 回复且该回复早于基线；g2 是基线之后新增且无 🤖 回复
+        processed = self._comment("g0", "Old request", "2026-01-01T10:00:00Z")
+        processed_reply = self._comment("g1", "🤖 Done.", "2026-01-01T11:00:00Z", author="NateScarlet")
+        new_global = self._comment("g2", "Docs please", "2026-01-01T13:00:00Z", author="reviewer2")
+        items = review._collect_new_feedback([], [processed, processed_reply, new_global], "2026-01-01T12:00:00Z")
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["kind"], "global")
+        self.assertEqual(item["id"], "g2")
+        self.assertEqual(item["location"], "")
+        self.assertEqual(item["author"], "reviewer2")
+
+    def test_collect_author_comment_without_prefix_is_not_processed(self):
+        # PR author 自己不带 🤖 的评论不能把早先反馈标记为「已处理」，因此 g1 仍须提醒
+        feedback = self._comment("g1", "Fix this", "2026-01-01T13:00:00Z")
+        author_comment = self._comment("g2", "I will handle it later", "2026-01-01T14:00:00Z", author="author1")
+        items = review._collect_new_feedback([], [feedback, author_comment], "2026-01-01T12:00:00Z")
+        self.assertIn("g1", [i["id"] for i in items])
+
+    def test_collect_assistant_own_robot_comment_is_not_feedback(self):
+        robot = self._comment("c1", "🤖 FYI", "2026-01-01T13:00:00Z", author="NateScarlet")
+        items = review._collect_new_feedback([self._thread("t1", [robot])], [], "2026-01-01T12:00:00Z")
+        self.assertEqual(items, [])
+
+    #endregion
+
+    #region Seam 2: _report_new_feedback
+
+    def _reported_output(self, items):
+        with patch('sys.stdout') as mock_stdout:
+            review._report_new_feedback(items)
+        return "".join(c[0][0] for c in mock_stdout.write.call_args_list)
+
+    def test_report_inline_contains_identifier_path_author_time_and_body(self):
+        items = [{
+            "kind": "inline", "thread_id": "PRRT_t1", "id": "PRRC_c1",
+            "location": "src/app.py:L12-L20", "author": "reviewer1",
+            "createdAt": "2026-01-01T13:00:00Z", "body": "Please fix the off-by-one error here.",
+        }]
+        out = self._reported_output(items)
+        self.assertIn("PRRT_t1", out)
+        self.assertIn("PRRC_c1", out)
+        self.assertIn("src/app.py:L12-L20", out)
+        self.assertIn("reviewer1", out)
+        self.assertIn("2026-01-01T13:00:00Z", out)
+        self.assertIn("Please fix the off-by-one error here.", out)
+
+    def test_report_global_contains_identifier_author_time_and_body(self):
+        items = [{
+            "kind": "global", "thread_id": None, "id": "GC_g1",
+            "location": "", "author": "reviewer2",
+            "createdAt": "2026-01-01T14:00:00Z", "body": "Update the docs too.",
+        }]
+        out = self._reported_output(items)
+        self.assertIn("GC_g1", out)
+        self.assertIn("reviewer2", out)
+        self.assertIn("2026-01-01T14:00:00Z", out)
+        self.assertIn("Update the docs too.", out)
+
+    def test_report_contains_continue_until_no_new_instruction(self):
+        out = self._reported_output([{
+            "kind": "inline", "thread_id": "t1", "id": "c1", "location": "a.py:1",
+            "author": "reviewer", "createdAt": "2026-01-01T13:00:00Z", "body": "Fix",
+        }])
+        lowered = out.lower()
+        self.assertIn("new feedback", lowered)
+        self.assertIn("continue", lowered)
+        self.assertIn("until no new", lowered)
+
+    def test_report_empty_items_prints_nothing(self):
+        self.assertEqual(self._reported_output([]), "")
+
+    #endregion
+
+    #region Seam 3: session history baseline & degradation
+
+    def test_session_history_unavailable_without_env(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(review.session_history_available())
+
+    @patch('review.os.path.exists', return_value=True)
+    def test_session_history_available_with_env_and_existing_file(self, mock_exists):
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertTrue(review.session_history_available())
+
+    @patch('review.os.path.exists', return_value=False)
+    def test_session_history_unavailable_when_file_missing(self, mock_exists):
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertFalse(review.session_history_available())
+
+    def test_get_feedback_baseline_none_without_env(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(review.get_feedback_baseline())
+
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.read_session_jsonl')
+    def test_get_feedback_baseline_uses_first_marker_in_tool_results(self, mock_read, mock_available):
+        mock_read.return_value = [
+            {"type": "tool/result", "data": {"text": "[Feedback baseline: 2026-01-01T10:00:00Z]"}},
+            {"type": "tool/result", "data": {"text": "[Feedback baseline: 2026-01-02T10:00:00Z]"}},
+        ]
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertEqual(review.get_feedback_baseline(), "2026-01-01T10:00:00Z")
+
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.read_session_jsonl')
+    def test_get_feedback_baseline_ignores_non_tool_result_marker(self, mock_read, mock_available):
+        mock_read.return_value = [
+            {"type": "assistant/message", "data": {"text": "[Feedback baseline: 2026-01-01T10:00:00Z]"}},
+        ]
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertIsNone(review.get_feedback_baseline())
+
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.read_session_jsonl')
+    def test_get_feedback_baseline_reads_marker_nested_in_text_nodes(self, mock_read, mock_available):
+        mock_read.return_value = [
+            {"type": "tool/result", "data": {"message": {"content": [
+                {"content": [{"type": "text", "text": "some output\n[Feedback baseline: NONE]\n"}]},
+            ]}}},
+        ]
+        with patch.dict(os.environ, {review.SESSION_JSONL_ENV: "C:/fake/session.jsonl.zstd"}, clear=True):
+            self.assertEqual(review.get_feedback_baseline(), review.BASELINE_NONE_SENTINEL)
+
+    #endregion
+
+    #region Seam 4: command-level integration
+
+    def _overview_args(self):
+        args = MagicMock()
+        args.pr = 42
+        args.all = False
+        args.path = None
+        args.author = None
+        args.repo = None
+        return args
+
+    def _single_comment_overview_response(self):
+        return {"data": {"repository": {"pullRequest": {
+            "body": "desc",
+            "comments": {"nodes": []},
+            "reviewThreads": {"nodes": [{
+                "id": "t1", "isResolved": False, "path": "a.py", "line": 5,
+                "comments": {"nodes": [{
+                    "id": "c1", "body": "Fix this bug", "author": {"login": "reviewer"},
+                    "createdAt": "2026-01-01T13:00:00Z",
+                }]},
+            }]},
+        }}}}
+
+    @patch('review.get_feedback_baseline', return_value=None)
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_first_call_writes_baseline_without_reminder(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = self._single_comment_overview_response()
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertIn("[Feedback baseline: 2026-01-01T13:00:00Z]", out)
+        self.assertNotIn("New Feedback Added During This Session", out)
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T12:00:00Z")
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_subsequent_call_reminds_on_new_feedback(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = self._single_comment_overview_response()
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertIn("New Feedback Added During This Session", out)
+        self.assertIn("c1", out)
+        self.assertIn("a.py:5", out)
+        self.assertNotIn("[Feedback baseline:", out)
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T12:00:00Z")
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_reminds_on_new_global_comment(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = {"data": {"repository": {"pullRequest": {
+            "body": "desc",
+            "comments": {"nodes": [{
+                "id": "g1", "body": "Please update docs",
+                "author": {"login": "reviewer2"}, "createdAt": "2026-01-01T13:00:00Z",
+            }]},
+            "reviewThreads": {"nodes": []},
+        }}}}
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertIn("New Feedback Added During This Session", out)
+        self.assertIn("g1", out)
+        self.assertIn("reviewer2", out)
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T14:00:00Z")
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_with_baseline_but_no_new_does_not_remind(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = self._single_comment_overview_response()
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertNotIn("New Feedback Added During This Session", out)
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T12:00:00Z")
+    @patch('review.session_history_available', return_value=True)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_inline_comments_include_created_at(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = self._single_comment_overview_response()
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertIn("(2026-01-01T13:00:00Z): Fix this bug", out)
+
+    @patch('review.get_feedback_baseline', return_value=None)
+    @patch('review.session_history_available', return_value=False)
+    @patch('review.get_shown_thread_ids', return_value=set())
+    @patch('review.run_graphql')
+    @patch('review.get_repo_owner_and_name')
+    def test_overview_without_session_history_keeps_output_compatible(self, mock_repo, mock_gql, mock_shown, mock_avail, mock_baseline):
+        mock_repo.return_value = ("o", "r")
+        mock_gql.return_value = self._single_comment_overview_response()
+        with patch('sys.stdout') as mock_out:
+            review.action_overview(self._overview_args())
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertIn("=== PR Description ===", out)
+        self.assertIn("=== PR Global Comments ===", out)
+        self.assertIn("=== Inline Review Threads ===", out)
+        self.assertNotIn("[Feedback baseline:", out)
+        self.assertNotIn("New Feedback Added During This Session", out)
+
+    def _snapshot_response(self):
+        return {"data": {"repository": {"pullRequest": {
+            "comments": {"nodes": []},
+            "reviewThreads": {"nodes": [{
+                "id": "t1", "path": "a.py", "line": 5,
+                "comments": {"nodes": [{
+                    "id": "c1", "body": "New issue", "author": {"login": "reviewer1"},
+                    "createdAt": "2026-01-01T13:00:00Z",
+                }]},
+            }]},
+        }}}}
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T12:00:00Z")
+    @patch('review.get_current_user_login', return_value="NateScarlet")
+    @patch('review.get_pr_number', return_value=42)
+    @patch('review.get_repo_owner_and_name', return_value=("o", "r"))
+    @patch('review.run_graphql')
+    def test_rerequest_reminds_on_new_feedback(self, mock_gql, mock_repo, mock_pr, mock_user, mock_baseline):
+        mock_gql.side_effect = [
+            {"data": {"repository": {"pullRequest": {
+                "id": "PR_1", "author": {"login": "author1"},
+                "reviewThreads": {"nodes": [{
+                    "id": "t1", "isResolved": False,
+                    "comments": {"nodes": [{"author": {"login": "reviewer1"}}]},
+                }]},
+            }}}},
+            {"data": {"requestReviewsByLogin": {"pullRequest": {"id": "PR_1"}}}},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
+            self._snapshot_response(),
+        ]
+        args = MagicMock()
+        args.pr = None
+        args.repo = None
+        args.reviewer = None
+        with patch('sys.stdout') as mock_out:
+            review.action_rerequest(args)
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertEqual(mock_gql.call_count, 4)
+        self.assertIn("New Feedback Added During This Session", out)
+        self.assertIn("c1", out)
+
+    @patch('review.get_feedback_baseline', return_value="2026-01-01T12:00:00Z")
+    @patch('review.get_current_user_login', return_value="NateScarlet")
+    @patch('review.get_pr_number', return_value=42)
+    @patch('review.get_repo_owner_and_name', return_value=("o", "r"))
+    @patch('review.run_graphql')
+    @patch('review.parse_todo_file')
+    def test_apply_reminds_on_new_feedback(self, mock_parse, mock_gql, mock_repo, mock_pr, mock_user, mock_baseline):
+        mock_parse.return_value = [{"action": "comment", "thread_id": "t1", "message": "Fixed"}]
+        mock_gql.side_effect = [
+            {"data": {"reply_0": {"comment": {"id": "x"}}}},
+            {"data": {"repository": {"pullRequest": {
+                "id": "PR_1", "author": {"login": "author1"},
+                "reviewThreads": {"nodes": [{
+                    "id": "t1", "isResolved": False,
+                    "comments": {"nodes": [{"author": {"login": "reviewer1"}}]},
+                }]},
+            }}}},
+            {"data": {"requestReviewsByLogin": {"pullRequest": {"id": "PR_1"}}}},
+            {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}},
+            self._snapshot_response(),
+        ]
+        args = MagicMock()
+        args.todo_file = "todo.md"
+        args.pr = None
+        args.repo = None
+        with patch('sys.stdout') as mock_out:
+            review.action_apply(args)
+            out = "".join(c[0][0] for c in mock_out.write.call_args_list)
+        self.assertEqual(mock_gql.call_count, 5)
+        self.assertIn("New Feedback Added During This Session", out)
+        self.assertIn("c1", out)
+
+    #endregion
+
 if __name__ == "__main__":
     unittest.main()

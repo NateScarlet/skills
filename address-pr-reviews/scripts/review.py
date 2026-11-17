@@ -201,8 +201,8 @@ def _filter_threads(threads, args):
         })
     return filtered
 
-def _print_threads(filtered_threads, args):
-    """Print filtered threads to stdout."""
+def _print_threads(filtered_threads, args, show_created_at=False):
+    """Print filtered threads to stdout. overview 传入 show_created_at 以显示评论时间。"""
     if not filtered_threads:
         print("No matching review comments found.")
         print("The PR may have no unresolved comments, or the filters may be too restrictive. Try `--all` to see all comments.")
@@ -228,7 +228,10 @@ def _print_threads(filtered_threads, args):
         if t.get("hasPreviousComments"):
             print("  - ... [omitted older comments] ...")
         for c in t['comments']:
-            print(f"  - [{c['author']}]: {c['body']}")
+            if show_created_at:
+                print(f"  - [{c['author']}] ({c['createdAt']}): {c['body']}")
+            else:
+                print(f"  - [{c['author']}]: {c['body']}")
         print("---")
 
 #endregion
@@ -399,6 +402,239 @@ def omit_shown_threads(filtered_threads, shown_thread_ids, args):
         print(f"[All {omitted} thread(s) already shown this session — use `--all` to see them.]")
     return visible, True
 
+# 反馈基线与新增检测复用同一份会话历史：首次 overview 打印基线标记，之后从历史读取。
+BASELINE_NONE_SENTINEL = "NONE"
+FEEDBACK_BASELINE_PATTERN = re.compile(r"\[Feedback baseline:\s*([^\]]+)\]")
+
+def session_history_available():
+    """会话历史是否可用：设置了 DSH_SESSION_JSONL 且对应文件存在。"""
+    session_jsonl = os.environ.get(SESSION_JSONL_ENV)
+    return bool(session_jsonl) and os.path.exists(session_jsonl)
+
+def get_feedback_baseline():
+    """从会话历史中读取首次 overview 写入的反馈基线。
+
+    历史不可用或尚无基线时返回 None，调用方据此区分「首次运行」与「降级跳过」。
+    """
+    if not session_history_available():
+        return None
+
+    events = read_session_jsonl(os.environ[SESSION_JSONL_ENV])
+    for event in events:
+        if event.get("type") != "tool/result":
+            continue
+        for text in _collect_texts(event):
+            match = FEEDBACK_BASELINE_PATTERN.search(text)
+            if match:
+                return match.group(1).strip()
+    return None
+
+#endregion
+
+#region New Feedback Detection
+
+def _thread_location(thread):
+    """把线程的原始节点格式化为 `path:line` 位置串（含过期行标注）。"""
+    path = thread.get("path") or ""
+    if thread.get("subjectType") == "FILE":
+        return path
+
+    line = thread.get("line")
+    start_line = thread.get("startLine")
+    is_outdated = thread.get("isOutdated", False)
+    if is_outdated:
+        if line is None:
+            line = thread.get("originalLine")
+        if start_line is None:
+            start_line = thread.get("originalStartLine")
+
+    if line is not None:
+        if start_line and start_line != line:
+            suffix = " (range outdated)" if is_outdated else ""
+            return f"{path}:L{start_line}-L{line}{suffix}"
+        suffix = " (line outdated)" if is_outdated else ""
+        return f"{path}:{line}{suffix}"
+    return path
+
+def _has_later_robot_reply(comment, sibling_comments):
+    """评论之后是否已存在 🤖 前缀的回复（即该评论已被处理）。"""
+    created = comment.get("createdAt") or ""
+    for other in sibling_comments:
+        body = other.get("body") or ""
+        other_created = other.get("createdAt") or ""
+        if body.startswith("🤖") and other_created > created:
+            return True
+    return False
+
+def _is_new_feedback(comment, sibling_comments, baseline):
+    """评论是否为新增且未处理的反馈：晚于基线、非 🤖 评论，且之后没有 🤖 回复。"""
+    body = comment.get("body") or ""
+    created = comment.get("createdAt") or ""
+    if body.startswith("🤖") or not created or created <= baseline:
+        return False
+    return not _has_later_robot_reply(comment, sibling_comments)
+
+def _collect_new_feedback(threads, global_comments, baseline):
+    """从原始 GraphQL 数据中筛出工作期间新增且未处理的反馈。
+
+    判定规则见 _is_new_feedback。线程的 resolved 状态不参与判定——
+    是否解决由 reviewer 确认，脚本只按回复判断。
+    """
+    new_items = []
+
+    # Inline review threads：逐条评论检查，以覆盖「已有线程上后来追加的评论」
+    for thread in threads:
+        comments = (thread.get("comments") or {}).get("nodes") or []
+        for comment in comments:
+            if not _is_new_feedback(comment, comments, baseline):
+                continue
+            body = comment.get("body") or ""
+            created = comment.get("createdAt") or ""
+            author = (comment.get("author") or {}).get("login") or "ghost"
+            new_items.append({
+                "kind": "inline",
+                "thread_id": thread.get("id"),
+                "id": comment.get("id"),
+                "location": _thread_location(thread),
+                "author": author,
+                "createdAt": created,
+                "body": body,
+            })
+
+    # Global PR comments
+    for comment in global_comments:
+        if not _is_new_feedback(comment, global_comments, baseline):
+            continue
+        body = comment.get("body") or ""
+        created = comment.get("createdAt") or ""
+        author = (comment.get("author") or {}).get("login") or "ghost"
+        new_items.append({
+            "kind": "global",
+            "thread_id": None,
+            "id": comment.get("id"),
+            "location": "",
+            "author": author,
+            "createdAt": created,
+            "body": body,
+        })
+
+    return new_items
+
+def _compute_baseline(threads, global_comments):
+    """取所有评论中最晚的 createdAt 作为基线；没有任何评论时用哨兵值。"""
+    times = []
+    for thread in threads:
+        for comment in (thread.get("comments") or {}).get("nodes") or []:
+            if comment.get("createdAt"):
+                times.append(comment["createdAt"])
+    for comment in global_comments:
+        if comment.get("createdAt"):
+            times.append(comment["createdAt"])
+    return max(times) if times else BASELINE_NONE_SENTINEL
+
+def _fetch_review_snapshot(owner, repo, pr_number):
+    """抓取当前全部 inline threads 与 global comments 的原始数据，供新增检测使用。"""
+    query = """
+    query($owner: String!, $repo: String!, $prNumber: Int!, $cursor: String) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $prNumber) {
+          comments(first: 100) {
+            nodes {
+              id
+              body
+              author { login }
+              createdAt
+            }
+          }
+          reviewThreads(first: 100, after: $cursor) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              id
+              path
+              subjectType
+              startLine
+              line
+              originalStartLine
+              originalLine
+              isOutdated
+              comments(last: 50) {
+                nodes {
+                  id
+                  body
+                  author { login }
+                  createdAt
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+    threads = []
+    global_comments = []
+    has_next_page = True
+    cursor = None
+    while has_next_page:
+        variables = {"owner": owner, "repo": repo, "prNumber": pr_number}
+        if cursor:
+            variables["cursor"] = cursor
+        result = run_graphql(query, variables)
+        pull_request = result.get("data", {}).get("repository", {}).get("pullRequest")
+        if not pull_request:
+            sys.stderr.write(f"Error: Pull Request #{pr_number} not found in repository {owner}/{repo}.\n")
+            sys.exit(1)
+        if not cursor:
+            global_comments = (pull_request.get("comments") or {}).get("nodes") or []
+        threads_conn = pull_request.get("reviewThreads") or {}
+        threads.extend(threads_conn.get("nodes") or [])
+        page_info = threads_conn.get("pageInfo") or {}
+        has_next_page = page_info.get("hasNextPage", False)
+        cursor = page_info.get("endCursor")
+    return threads, global_comments
+
+def _detect_and_report(baseline, threads, global_comments):
+    """基于基线检测并提醒；空基线哨兵等价于「检测所有评论」。"""
+    if baseline == BASELINE_NONE_SENTINEL:
+        baseline = ""
+    _report_new_feedback(_collect_new_feedback(threads, global_comments, baseline))
+
+def _detect_and_report_from_api(owner, repo, pr_number):
+    """命令末尾的完整检测流程；无基线（含会话历史不可用）时直接跳过。"""
+    baseline = get_feedback_baseline()
+    if baseline is None:
+        return
+    threads, global_comments = _fetch_review_snapshot(owner, repo, pr_number)
+    _detect_and_report(baseline, threads, global_comments)
+
+def _report_new_feedback(new_items):
+    """向 Agent 输出新增反馈提醒及继续处理的指令；没有新增时不输出任何内容。"""
+    if not new_items:
+        return
+
+    print("")
+    print("=== New Feedback Added During This Session ===")
+    print("New feedback appeared while you were working. Continue with the existing")
+    print('"Implement Changes -> Reply and Re-request" workflow, then re-check,')
+    print("repeating this loop until no new feedback remains.")
+    print("")
+    for item in new_items:
+        if item["kind"] == "inline":
+            head = f'inline thread {item["thread_id"]} (comment {item["id"]})'
+            location = item.get("location") or ""
+            location_part = f" | {location}" if location else ""
+        else:
+            head = f'global comment {item["id"]}'
+            location_part = ""
+        preview = " ".join(item["body"].split())
+        if len(preview) > 120:
+            preview = preview[:117] + "..."
+        print(f"  - [{head}]{location_part} | {item['author']} | {item['createdAt']} | {preview}")
+    print("")
+
 #endregion
 
 #region Action: List
@@ -541,6 +777,8 @@ def action_overview(args):
     cursor = None
     pr_body = ""
     global_comments = []
+    # 打印用的 global_comments 会把 author 规范成字符串；检测需要保留原始节点形状
+    raw_global_comments = []
 
     while has_next_page:
         variables = {"owner": owner, "repo": repo, "prNumber": pr_number}
@@ -557,6 +795,7 @@ def action_overview(args):
         if not cursor:
             pr_body = pull_request.get("body") or ""
             comments_nodes = (pull_request.get("comments") or {}).get("nodes") or []
+            raw_global_comments = comments_nodes
             for c in comments_nodes:
                 body = c.get("body", "") or ""
                 author = c.get("author", {}).get("login") if c.get("author") else "ghost"
@@ -598,7 +837,16 @@ def action_overview(args):
     filtered_threads = _filter_threads(threads, args)
     # 默认省略本会话已经显示过的线程（节省重复输出），--all 强制全量
     visible_threads, omitted = omit_shown_threads(filtered_threads, get_shown_thread_ids(), args)
-    _print_threads(visible_threads, args)
+    _print_threads(visible_threads, args, show_created_at=True)
+
+    # 首次 overview 写入基线（不提醒）；后续复用会话历史中的基线检测新增反馈。
+    # 会话历史不可用时完全跳过，保持原有输出与退出码。
+    baseline = get_feedback_baseline()
+    if baseline is None:
+        if session_history_available():
+            print(f"[Feedback baseline: {_compute_baseline(threads, raw_global_comments)}]")
+    else:
+        _detect_and_report(baseline, threads, raw_global_comments)
 
 #endregion
 
@@ -781,6 +1029,9 @@ def action_rerequest(args):
     print(f"Successfully re-requested review from: {', '.join(reviewers)}")
     print_remaining_summary(owner, repo, pr_number)
 
+    # 叠加新增反馈提醒（无基线/会话历史不可用时自动跳过）
+    _detect_and_report_from_api(owner, repo, pr_number)
+
 #endregion
 
 #region Action: Apply
@@ -870,6 +1121,9 @@ def action_apply(args):
         )
 
     print_remaining_summary(owner, repo, pr_number)
+
+    # 叠加新增反馈提醒（无基线/会话历史不可用时自动跳过）
+    _detect_and_report_from_api(owner, repo, pr_number)
 
 #endregion
 

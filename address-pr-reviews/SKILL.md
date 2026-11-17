@@ -31,6 +31,8 @@ python review.py overview --all
 
 If `DSH_SESSION_JSONL` is not set, nothing is omitted and behavior is unchanged. Running without the `zstandard` package raises an error (install it with `pip install zstandard`).
 
+Each inline comment is shown with its timestamp. On repeated runs in the same session, `overview` also surfaces feedback that was added after you began, so reviewer comments arriving mid-work do not go unnoticed. See Step 4 for how to act on that.
+
 *If you want to query a specific PR:*
 ```bash
 python review.py overview --pr <PR_NUMBER>
@@ -117,13 +119,24 @@ python review.py apply <todo_file_path>
 - If a reply message contains a literal `---` line, escape it as `\---`.
 
 #### 3. For Global PR Comments
-If you addressed feedback from a global timeline comment, post a normal comment reply to notify the author:
+If you addressed feedback from a global timeline comment, post a comment reply to notify the author. Prefix the body with 🤖 so it is recognized as an assistant reply:
 ```bash
-gh pr comment [<PR_NUMBER>] --body "Fixed the issue by..."
+gh pr comment [<PR_NUMBER>] --body "🤖 Fixed the issue by..."
 ```
+Why: the 🤖 prefix distinguishes assistant replies from the author's own comments, so a reply is never mistaken for unanswered feedback.
+
 Global comments do not support "resolution" states, so replying is sufficient.
 
-### Step 4: Self-Review Locally with the code-review Skill
+### Step 4: Handle Feedback Added While You Work
+
+Reviewers may add comments after you have started. When a command reports that new feedback appeared during this session, go back to **Step 2** and handle those items, then reply and re-request again (**Step 3**). Repeat until no new feedback is reported.
+
+Why: a late comment left unaddressed can make the PR look done while the reviewer is still waiting. The commands only surface the feedback — you still read it, decide, and make the changes.
+
+- ✅ Continue with the newly reported items and re-check after each round.
+- ❌ Stop and commit the moment your original list is done, ignoring the reminder.
+
+### Step 5: Self-Review Locally with the code-review Skill
 
 Run the `code-review` skill against your changes before committing. **You must get the `code-review` report and act on it before committing.**
 
@@ -142,6 +155,6 @@ Why: the `code-review` skill is the single source of truth for how this repo's c
 - If the report surfaces findings: fix them, re-run the project's verification, then run `code-review` again.
 - Repeat until the `code-review` report finds nothing.
 
-### Step 5: Commit and Push
+### Step 6: Commit and Push
 
 Stage all your resolved changes and commit them using the project's conventional commit format (e.g., `fix(scope): address review feedback`). Push to your remote branch to trigger CI checks.
