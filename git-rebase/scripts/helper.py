@@ -14,6 +14,20 @@ from typing import TypedDict
 
 # #region Git Command Runners
 
+
+def disable_commit_signing(env: dict[str, str]) -> None:
+    """为单次 git 调用注入临时的 commit.gpgsign=false。
+
+    全局 commit.gpgsign=true 时，rebase 重写提交会要求用户提供 GPG 私钥/口令，
+    而 Agent 自动化流程无法提供，rebase 因此失败。通过 GIT_CONFIG_COUNT 系列
+    环境变量临时覆盖，仅作用于该次命令调用，不写回全局或仓库配置。
+    """
+    next_index = int(env.get("GIT_CONFIG_COUNT", "0"))
+    env["GIT_CONFIG_KEY_%d" % next_index] = "commit.gpgsign"
+    env["GIT_CONFIG_VALUE_%d" % next_index] = "false"
+    env["GIT_CONFIG_COUNT"] = str(next_index + 1)
+
+
 class ConflictBlock(TypedDict):
     start: int
     lines: list[str]
@@ -262,6 +276,9 @@ def cmd_rebase(target_branch: str, commands: str | None = None, todo_file: str |
 
     # Prepare environment for rebase
     env = os.environ.copy()
+    # Agent 发起的 rebase 会重写提交；临时禁用签名，避免全局 commit.gpgsign=true
+    # 时要求用户提供无法提供的 GPG 私钥/口令。仅作用于本次命令，不写持久配置。
+    disable_commit_signing(env)
     git_args = ["rebase"]
     helper_path = os.path.abspath(sys.argv[0])
 
@@ -434,6 +451,8 @@ def cmd_continue() -> None:
     print("Continuing rebase...")
     # Set non-interactive editor configurations
     env = os.environ.copy()
+    # 同初始 rebase：--continue 也会重写提交，临时禁用签名，不写持久配置。
+    disable_commit_signing(env)
     env["GIT_EDITOR"] = "true"
     env["GIT_SEQUENCE_EDITOR"] = "true"
 

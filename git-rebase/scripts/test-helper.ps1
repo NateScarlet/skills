@@ -182,5 +182,162 @@ Assert-True "无效目标分支报错并非零退出" ($out -match "does not exi
 
 # #endregion
 
+# #region 用例 5（接缝 A）：rebase 与 --continue 在 git 边界禁用提交签名，且不写持久配置
+
+$gpgUnitRepo = New-TestRepo "gpg-unit-repo"
+$signingFile = Join-Path $fixtureRoot "check-signing-suppression.py"
+Set-Content -Path $signingFile -Encoding UTF8 -Value @"
+import contextlib
+import importlib.util
+import io
+import os
+import sys
+
+os.chdir(sys.argv[1])
+
+spec = importlib.util.spec_from_file_location("helper", r"$helper")
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+
+captured = []
+_orig_run_git = helper.run_git
+
+
+def fake_run_git(args, env=None, check=True):
+    captured.append((list(args), dict(env) if env else None))
+    if args and args[0] == 'rebase':
+        return (0, '', '')
+    return _orig_run_git(args, env=env, check=check)
+
+
+def signing_disabled(args, env):
+    if any(a == 'commit.gpgsign=false' for a in args):
+        return True
+    if not env:
+        return False
+    try:
+        count = int(env.get('GIT_CONFIG_COUNT', '0') or '0')
+    except ValueError:
+        return False
+    for i in range(count):
+        if env.get('GIT_CONFIG_KEY_%d' % i) == 'commit.gpgsign' and env.get('GIT_CONFIG_VALUE_%d' % i) in ('false', 'off', 'no', '0'):
+            return True
+    return False
+
+
+helper.run_git = fake_run_git
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    helper.cmd_rebase('base')
+
+rebase_calls = [(a, e) for a, e in captured if a and a[0] == 'rebase']
+assert len(rebase_calls) == 1, f'应恰好发起一次 rebase，实际 {len(rebase_calls)}'
+assert signing_disabled(*rebase_calls[0]), '初始 rebase 必须在 git 边界禁用提交签名'
+
+state = {'checks': 0}
+def fake_is_rebasing():
+    state['checks'] += 1
+    return state['checks'] == 1
+
+helper.is_rebasing = fake_is_rebasing
+helper.get_conflict_files = lambda: []
+captured.clear()
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    helper.cmd_continue()
+
+continue_calls = [(a, e) for a, e in captured if a[:2] == ['rebase', '--continue']]
+assert len(continue_calls) == 1, f'应恰好发起一次 rebase --continue，实际 {len(continue_calls)}'
+assert signing_disabled(*continue_calls[0]), 'rebase --continue 必须在 git 边界禁用提交签名'
+
+config_writes = [a for a, _ in captured if a and 'config' in a]
+assert not config_writes, f'不得通过 git config 写回持久配置，实际 {config_writes}'
+print('OK')
+"@
+$signingOut = (python $signingFile $gpgUnitRepo 2>&1 | Out-String).Trim()
+Assert-True "接缝A：rebase 与 --continue 在 git 边界禁用提交签名且不写持久配置" ($signingOut -eq "OK")
+if ($signingOut -ne "OK") { Write-Host "  实际输出：$signingOut" }
+
+# #endregion
+
+# #region 用例 6（接缝 B）：全局开启 GPG 签名时真实 rebase 仍能完成
+
+$gpgRepo = New-TestRepo "gpg-real-repo"
+Invoke-Git $gpgRepo @("switch", "-q", "-c", "gpg-other", "base") | Out-Null
+Set-Content -Path (Join-Path $gpgRepo "gpg-other.txt") -Encoding UTF8 -Value "gpg other"
+Invoke-Git $gpgRepo @("add", ".") | Out-Null
+Invoke-Git $gpgRepo @("commit", "-q", "-m", "gpg other commit") | Out-Null
+Invoke-Git $gpgRepo @("switch", "-q", "main") | Out-Null
+Set-Content -Path (Join-Path $gpgRepo "gpg-main.txt") -Encoding UTF8 -Value "gpg main"
+Invoke-Git $gpgRepo @("add", ".") | Out-Null
+Invoke-Git $gpgRepo @("commit", "-q", "-m", "gpg replay commit") | Out-Null
+
+$gpgConfig = Join-Path $fixtureRoot "gpg-global.config"
+Set-Content -Path $gpgConfig -Encoding UTF8 -Value @"
+[core]
+    autocrlf = input
+[commit]
+    gpgsign = true
+[gpg]
+    program = definitely-not-a-real-gpg-binary
+"@
+$emptyGnupg = Join-Path $fixtureRoot "empty-gnupg"
+New-Item -ItemType Directory -Path $emptyGnupg -Force | Out-Null
+
+$env:GIT_CONFIG_GLOBAL = $gpgConfig
+$env:GIT_CONFIG_NOSYSTEM = "1"
+$env:GNUPGHOME = $emptyGnupg
+Push-Location $gpgRepo
+try {
+    $gpgOut = (python $helper rebase gpg-other 2>&1 | Out-String)
+    $gpgCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+    Remove-Item Env:\GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
+    Remove-Item Env:\GIT_CONFIG_NOSYSTEM -ErrorAction SilentlyContinue
+    Remove-Item Env:\GNUPGHOME -ErrorAction SilentlyContinue
+}
+Write-Host "  helper 输出：$(($gpgOut.Trim() -split "`n") -join ' | ')"
+Assert-True "接缝B：全局 GPG 签名开启时 rebase 报告成功" ($gpgOut -match "Rebase completed successfully" -and $gpgCode -eq 0)
+Assert-True "接缝B：输出中无 GPG 签名失败" ($gpgOut -notmatch "gpg failed to sign|gpg 签名|需要.*口令")
+$gpgSubjects = (Invoke-Git $gpgRepo @("log", "--format=%s")) -split "`n"
+Assert-True "接缝B：被重放的提交仍在" ($gpgSubjects -contains "gpg replay commit")
+Assert-True "接缝B：目标分支提交成为基底" ($gpgSubjects -contains "gpg other commit")
+Assert-True "接缝B：工作区干净" ((Invoke-Git $gpgRepo @("status", "--porcelain")).Trim() -eq "")
+Assert-True "接缝B：无 rebase 残留状态" (-not (Test-Path (Join-Path $gpgRepo ".git\rebase-merge")))
+$localGpgSign = (& git -C $gpgRepo config --local --get commit.gpgsign 2>$null)
+Assert-True "接缝B：未向仓库写入持久签名配置" ([string]::IsNullOrWhiteSpace($localGpgSign))
+
+# #endregion
+
+# #region 用例 7（接缝 B 补充）：全局签名开启时 fixup!/squash! 自动压缩仍能完成
+
+$squashRepo = New-TestRepo "gpg-autosquash-repo"
+Set-Content -Path (Join-Path $squashRepo "sq.txt") -Encoding UTF8 -Value "sq1"
+Invoke-Git $squashRepo @("add", ".") | Out-Null
+Invoke-Git $squashRepo @("commit", "-q", "-m", "feature commit") | Out-Null
+Set-Content -Path (Join-Path $squashRepo "sq.txt") -Encoding UTF8 -Value "sq2"
+Invoke-Git $squashRepo @("add", ".") | Out-Null
+Invoke-Git $squashRepo @("commit", "-q", "-m", "fixup! feature commit") | Out-Null
+
+$env:GIT_CONFIG_GLOBAL = $gpgConfig
+$env:GIT_CONFIG_NOSYSTEM = "1"
+$env:GNUPGHOME = $emptyGnupg
+Push-Location $squashRepo
+try {
+    $squashOut = (python $helper rebase base 2>&1 | Out-String)
+    $squashCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+    Remove-Item Env:\GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
+    Remove-Item Env:\GIT_CONFIG_NOSYSTEM -ErrorAction SilentlyContinue
+    Remove-Item Env:\GNUPGHOME -ErrorAction SilentlyContinue
+}
+Write-Host "  helper 输出：$(($squashOut.Trim() -split "`n") -join ' | ')"
+Assert-True "接缝B补充：全局签名开启时自动压缩 rebase 成功" ($squashOut -match "Rebase completed successfully" -and $squashCode -eq 0)
+Assert-True "接缝B补充：自动压缩输出中无 GPG 签名失败" ($squashOut -notmatch "gpg failed to sign|gpg 签名|需要.*口令")
+$squashSubjects = (Invoke-Git $squashRepo @("log", "--format=%s")) -split "`n"
+Assert-True "接缝B补充：fixup 提交已被压缩进目标提交" (($squashSubjects -contains "feature commit") -and -not ($squashSubjects -contains "fixup! feature commit"))
+
+# #endregion
+
 Write-Host "`n$passed passed, $failed failed"
 exit ($failed -gt 0 ? 1 : 0)
