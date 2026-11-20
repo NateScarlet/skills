@@ -159,7 +159,7 @@ Test-Case 'clone-rejects-existing-target' {
     Assert-Equal ((Get-Content -LiteralPath $target -Raw).Trim()) 'occupied' '已存在的 Target 不应被改写'
 }
 
-Test-Case 'clone-shallow-clones-git-repo' {
+Test-Case 'clone-copies-git-repo-with-full-history' {
     $caseDir = New-ScratchCase 'clone-repo'
     $repo = Join-Path $runRoot 'repos\clone-repo'
     New-TestRepo $repo
@@ -170,9 +170,11 @@ Test-Case 'clone-shallow-clones-git-repo' {
     $result = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
     Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
     Assert-OutputContains -Output $result.Output -Text 'Mode: git'
-    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'true' '浅克隆标记'
-    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-list', '--count', 'HEAD')) '1' '克隆历史长度'
-    Assert-Equal (Read-GitOutput @('-C', $clone, 'branch', '--show-current')) 'main' '克隆检出的分支'
+    # 纯文件复制保留完整 .git，不再存在浅克隆边界
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'false' '不应是浅克隆'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-list', '--count', 'HEAD')) '2' '副本历史长度'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'branch', '--show-current')) 'main' '副本检出的分支'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'status', '--porcelain')) '' '副本工作树应当干净'
     Assert-OutputContains -Output $result.Output -Text ('Work path: ' + $clone)
 }
 
@@ -184,7 +186,8 @@ Test-Case 'clone-file-inside-repo-clones-repo' {
 
     $result = Invoke-SkillScript $cloneScript @('-Source', (Join-Path $repo 'conf.txt'), '-Target', $clone)
     Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
-    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'true' '浅克隆标记'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'rev-parse', '--is-shallow-repository')) 'false' '不应是浅克隆'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'status', '--porcelain')) '' '副本工作树应当干净'
     Assert-OutputContains -Output $result.Output -Text ('Work path: ' + (Join-Path $clone 'conf.txt'))
 }
 
@@ -196,6 +199,52 @@ Test-Case 'clone-rejects-non-git-directory' {
     $result = Invoke-SkillScript $cloneScript @('-Source', $sourceDir, '-Target', (Join-Path $caseDir 'clone')) -CeilingDirectory $runRoot
     Assert-That ($result.ExitCode -ne 0) '非 git 目录应当失败'
     Assert-OutputContains -Output $result.Output -Text '不受 git 管理'
+}
+
+Test-Case 'clone-copies-only-committed-content' {
+    $caseDir = New-ScratchCase 'clone-normalize'
+    $repo = Join-Path $runRoot 'repos\clone-normalize'
+    New-TestRepo $repo
+    # 来源工作树制造未提交改动与未跟踪文件，副本不应把它们带进去
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'uncommitted' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $repo 'untracked.tmp') -Value 'junk' -Encoding utf8
+    $clone = Join-Path $caseDir 'clone'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $clone 'conf.txt') -Raw).Trim()) 'v1' '副本应取 HEAD 内容而非未提交改动'
+    Assert-That (-not (Test-Path -LiteralPath (Join-Path $clone 'untracked.tmp'))) '副本不应含未跟踪文件'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'status', '--porcelain')) '' '副本工作树应当干净'
+}
+
+Test-Case 'clone-works-when-git-clone-is-unavailable' {
+    $caseDir = New-ScratchCase 'clone-no-clone-subcommand'
+    $repo = Join-Path $runRoot 'repos\clone-no-clone-subcommand'
+    New-TestRepo $repo
+    $clone = Join-Path $caseDir 'clone'
+
+    # 代理 git：拒绝 clone 子命令，其余转发给真实 git。模拟沙箱里 git clone 无法 spawn upload-pack/sh.exe 的情形
+    $gitDir = Join-Path $caseDir 'fake-bin'
+    New-Item -ItemType Directory -Force -Path $gitDir | Out-Null
+    $realGit = (Get-Command git).Source
+    $wrapperLines = @(
+        '@echo off'
+        'if /I "%~1"=="clone" (echo git clone is unavailable & exit /b 1)'
+        ('"' + $realGit + '" %*')
+    )
+    Set-Content -LiteralPath (Join-Path $gitDir 'git.cmd') -Value ($wrapperLines -join "`r`n") -Encoding ascii
+
+    $previousPath = $env:Path
+    $env:Path = "$gitDir;$previousPath"
+    try {
+        $result = Invoke-SkillScript $cloneScript @('-Source', $repo, '-Target', $clone)
+    }
+    finally {
+        $env:Path = $previousPath
+    }
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: git'
+    Assert-Equal (Read-GitOutput @('-C', $clone, 'status', '--porcelain')) '' '副本工作树应当干净'
 }
 # #endregion
 

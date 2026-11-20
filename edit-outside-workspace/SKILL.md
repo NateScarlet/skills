@@ -1,6 +1,6 @@
 ---
 name: edit-outside-workspace
-description: 修改当前 workspace（工作区）之外的文件时使用：目标是全局配置、用户主目录、其他仓库等 workspace 外路径，或向这些路径写入被沙箱拒绝。先用 clone.ps1 在 .scratch 建立工作副本（自由文件复制、git 仓库浅克隆），改完用 deploy.ps1 部署：文件备份到同级 .trash 后覆盖，git 仓库把克隆里的提交合并进目标当前分支。部署命令先交用户执行，用户要求代为部署时才申请沙箱外执行。
+description: 修改当前 workspace（工作区）之外的文件时使用：目标是全局配置、用户主目录、其他仓库等 workspace 外路径，或向这些路径写入被沙箱拒绝。先用 clone.ps1 在 .scratch 建立工作副本（自由文件复制、git 仓库复制 .git 并规范化），改完用 deploy.ps1 部署：文件备份到同级 .trash 后覆盖，git 仓库把副本里的提交合并进目标当前分支。部署命令先交用户执行，用户要求代为部署时才申请沙箱外执行。
 ---
 
 # 修改工作区外的文件
@@ -31,12 +31,12 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径>" -Target "<workspac
 ```
 
 - **自由文件**：Target 是副本的文件路径，脚本复制原文件并校验哈希。
-- **git 仓库**：Target 是克隆目录，脚本把来源所在仓库以 `--depth 1 --no-local` 浅克隆到该路径，打印 `Repo`、`Clone`、`Branch`、`Commit` 与 `Work path`；后续改动做在 Work path。来源是仓库内的单个文件时同样克隆整个仓库，Work path 指向克隆里的对应文件。
+- **git 仓库**：Target 是副本目录，脚本把来源所在仓库（含 `.git` 与工作树）复制到该路径，再在副本里重置到 HEAD 并清理，使其只含已提交内容；打印 `Repo`、`Clone`、`Branch`、`Commit` 与 `Work path`，后续改动做在 Work path。来源是仓库内的单个文件时同样复制整个仓库，Work path 指向副本里的对应文件。用文件复制而非 `git clone`，是因为沙箱禁止命名管道，`git clone` 会 spawn `upload-pack` / `sh.exe`。
 - **目标不存在**（新建文件）：只有自由文件会这样，不调用 clone.ps1，直接在 Target 新建副本再编辑；deploy.ps1 对不存在的目标不产生备份。
 - Target 必须不存在；来源是目录却不受 git 管理时脚本报错。
 - 克隆带自己的 `.git`，位于 .scratch 内，所以建分支与提交都不需要越界。
 - 克隆只含已提交内容：目标仓库工作树里未提交的改动不会进入克隆，Step 1 记下的 `git status --short` 用来提前发现这类情况；要改的文件正被本地改动时，部署合并会报错。
-- 克隆只有基线提交的历史；需要更早的历史时在克隆里 `git fetch --unshallow`。
+- 副本保留完整历史，不需要 `git fetch --unshallow`；分离 gitdir（`.git` 是指针文件）的仓库无法安全复制，脚本会直接报错。
 
 完成标准：脚本退出码为 0，输出的 `Mode` 与 Step 1 的判定一致；git 仓库已拿到 Work path 与基线 Commit。
 
