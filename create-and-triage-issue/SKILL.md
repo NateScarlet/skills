@@ -1,6 +1,6 @@
 ---
 name: create-and-triage-issue
-description: Create an issue and triage it in the same pass, for repositories you own — no verification step, never parked in needs-info, every open question goes straight to the user.
+description: Create an issue and triage it in the same pass, for repositories you own — skip verifying the reported problem, never parked in needs-info, every open question goes straight to the user.
 disable-model-invocation: true
 ---
 
@@ -20,7 +20,7 @@ Use when the issue is filed against a repository you own or maintain yourself, s
 
 Read `~/.agents/skills/triage/SKILL.md` and follow its process on the newly created issue, with these overrides:
 
-- Skip the verification step entirely.
+- Skip only the verification of the reported problem — whether the problem the user claims is real and already familiar. Because the reporter is the maintainer, there is no outside claim to validate. This does **not** skip the verification needed to solve the problem: checking whether the fix approach is feasible, and any other verification required to actually resolve the issue, still applies.
 - Never apply `needs-info` — it is not a valid state for your own issues.
 - Wherever the `triage` flow would ask the reporter for more information, ask the user directly in this session instead, then continue from the answer. The grilling step still applies, and its questions go to the user.
 
