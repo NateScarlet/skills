@@ -23,5 +23,6 @@ Read `~/.agents/skills/triage/SKILL.md` and follow its process on the newly crea
 - Skip only the verification of the reported problem — whether the problem the user claims is real and already familiar. Because the reporter is the maintainer, there is no outside claim to validate. This does **not** skip the verification needed to solve the problem: checking whether the fix approach is feasible, and any other verification required to actually resolve the issue, still applies.
 - Never apply `needs-info` — it is not a valid state for your own issues.
 - Wherever the `triage` flow would ask the reporter for more information, ask the user directly in this session instead, then continue from the answer. The grilling step still applies, and its questions go to the user.
+- When posting an agent brief, keep the template's fixed parts in the template's original language (English), and write all content you fill in in the same language as the issue body.
 
 Finish with the issue in exactly one of `ready-for-agent`, `ready-for-human`, or `wontfix`, and `needs-triage` removed.
