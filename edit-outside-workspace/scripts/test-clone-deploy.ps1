@@ -17,6 +17,10 @@ $pwshExe = (Get-Process -Id $PID).Path
 $skillDir = Split-Path -Parent $PSScriptRoot
 $cloneScript = Join-Path $PSScriptRoot 'clone.ps1'
 $deployScript = Join-Path $PSScriptRoot 'deploy.ps1'
+$fetchScript = Join-Path $PSScriptRoot 'fetch-remote.ps1'
+$makePatchScript = Join-Path $PSScriptRoot 'make-patch.ps1'
+$applyScript = Join-Path $PSScriptRoot 'apply-remote.ps1'
+$mockScriptDir = Join-Path $PSScriptRoot 'test-mocks'
 
 $workspaceRoot = (& git -C $skillDir rev-parse --show-toplevel 2>$null | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrEmpty($workspaceRoot)) {
@@ -116,6 +120,65 @@ function Write-CloneCommit {
     Assert-That ($LASTEXITCODE -eq 0) "在克隆里建工作分支失败：$ClonePath"
     & git -C $ClonePath commit --quiet --no-gpg-sign -am "update conf" 2>$null
     Assert-That ($LASTEXITCODE -eq 0) "在克隆里提交失败：$ClonePath"
+}
+
+function New-FakeRemoteBin {
+    # 在用例目录生成 ssh/scp 的 .cmd 包装，转发到 test-mocks 里的 PowerShell 替身
+    param([string]$CaseDir)
+
+    $binDir = Join-Path $CaseDir 'fake-bin'
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    foreach ($name in @('ssh', 'scp')) {
+        $mockScript = Join-Path $mockScriptDir ("mock-$name.ps1")
+        $wrapper = @(
+            '@echo off'
+            ('"' + $pwshExe + '" -NoProfile -File "' + $mockScript + '" %*')
+        )
+        Set-Content -LiteralPath (Join-Path $binDir "$name.cmd") -Value ($wrapper -join "`r`n") -Encoding ascii
+    }
+    return $binDir
+}
+
+function Invoke-RemoteScript {
+    # 让脚本里的 ssh/scp 命中替身，并把远端路径映射到当前用例的 fake-remote
+    param([string]$ScriptPath, [string[]]$Arguments, [string]$CaseDir, [string]$FakeRemote)
+
+    $binDir = New-FakeRemoteBin -CaseDir $CaseDir
+    $previousPath = $env:Path
+    $previousRemote = $env:MOCK_REMOTE_ROOT
+    $env:Path = "$binDir;$previousPath"
+    $env:MOCK_REMOTE_ROOT = $FakeRemote
+    try {
+        return Invoke-SkillScript $ScriptPath $Arguments -CeilingDirectory $runRoot
+    }
+    finally {
+        $env:Path = $previousPath
+        $env:MOCK_REMOTE_ROOT = $previousRemote
+    }
+}
+
+function New-FakeRemote {
+    param([string]$CaseDir)
+
+    $root = Join-Path $CaseDir 'fake-remote'
+    New-Item -ItemType Directory -Force -Path $root | Out-Null
+    return $root
+}
+
+function Set-FakeRemoteFile {
+    # 把 POSIX 路径写到 fake-remote 下，返回对应的本地路径
+    param([string]$FakeRemote, [string]$PosixPath, [string]$Content)
+
+    $localPath = Join-Path $FakeRemote ($PosixPath.TrimStart('/').Replace('/', [System.IO.Path]::DirectorySeparatorChar))
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $localPath) | Out-Null
+    Set-Content -LiteralPath $localPath -Value $Content -Encoding utf8NoBOM
+    return $localPath
+}
+
+function Get-FakeRemotePath {
+    param([string]$FakeRemote, [string]$PosixPath)
+
+    return Join-Path $FakeRemote ($PosixPath.TrimStart('/').Replace('/', [System.IO.Path]::DirectorySeparatorChar))
 }
 
 function Test-Case {
@@ -444,6 +507,158 @@ Test-Case 'deploy-git-reports-merge-conflict' {
     Assert-OutputContains -Output $result.Output -Text 'merge --abort'
     Assert-Equal (Read-GitOutput @('-C', $repo, 'rev-parse', 'HEAD')) $headBefore '冲突时目标 HEAD 不应前进'
     Assert-That (Test-Path -LiteralPath (Join-Path $targetDir 'MERGE_HEAD')) '冲突现场应留给用户处理'
+}
+# #endregion
+
+# #region SSH 目标：fetch-remote / make-patch / apply-remote
+Test-Case 'remote-fetch-file-creates-baseline' {
+    $caseDir = New-ScratchCase 'remote-fetch-file'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+
+    $result = Invoke-RemoteScript $fetchScript @('-Host', 'probe@host', '-RemotePath', '/srv/app/conf.txt', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-file'
+    Assert-OutputContains -Output $result.Output -Text 'Apply root: /srv/app'
+    Assert-OutputContains -Output $result.Output -Text ('Work path: ' + (Join-Path $target 'conf.txt'))
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $target 'conf.txt') -Raw).Trim()) 'v1' '副本内容'
+    Assert-Equal (Read-GitOutput @('-C', $target, 'status', '--porcelain')) '' '基线副本应当干净'
+    Assert-Equal (Read-GitOutput @('-C', $target, 'rev-list', '--count', 'HEAD')) '1' '基线提交数'
+}
+
+Test-Case 'remote-fetch-dir-creates-baseline' {
+    $caseDir = New-ScratchCase 'remote-fetch-dir'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content '<h1>hi</h1>' | Out-Null
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/css/site.css' -Content 'body{}' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $copy = Join-Path $target 'site'
+
+    $result = Invoke-RemoteScript $fetchScript @('-Host', 'probe@host', '-RemotePath', '/srv/site', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-dir'
+    Assert-OutputContains -Output $result.Output -Text 'Apply root: /srv/site'
+    Assert-OutputContains -Output $result.Output -Text ('Git root: ' + $copy)
+    Assert-OutputContains -Output $result.Output -Text ('Work path: ' + $copy)
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $copy 'index.html') -Raw).Trim()) '<h1>hi</h1>' '首页内容'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $copy 'css\site.css') -Raw).Trim()) 'body{}' '样式内容'
+    Assert-Equal (Read-GitOutput @('-C', $copy, 'status', '--porcelain')) '' '基线副本应当干净'
+    Assert-Equal (Read-GitOutput @('-C', $copy, 'rev-list', '--count', 'HEAD')) '1' '基线提交数'
+}
+
+Test-Case 'remote-fetch-rejects-missing-path' {
+    $caseDir = New-ScratchCase 'remote-fetch-missing'
+    $fakeRemote = New-FakeRemote $caseDir
+    $target = Join-Path $caseDir 'copy'
+
+    $result = Invoke-RemoteScript $fetchScript @('-Host', 'probe@host', '-RemotePath', '/srv/missing', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-That ($result.ExitCode -ne 0) '远端路径不存在时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '不存在'
+    Assert-That (-not (Test-Path -LiteralPath $target)) '失败时不应留下 Target'
+}
+
+Test-Case 'remote-fetch-rejects-existing-target' {
+    $caseDir = New-ScratchCase 'remote-fetch-existing-target'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Set-Content -LiteralPath (Join-Path $target 'keep.txt') -Value 'keep' -Encoding utf8
+
+    $result = Invoke-RemoteScript $fetchScript @('-Host', 'probe@host', '-RemotePath', '/srv/app/conf.txt', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-That ($result.ExitCode -ne 0) 'Target 已存在时应当失败'
+    Assert-OutputContains -Output $result.Output -Text 'Target 已存在'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $target 'keep.txt') -Raw).Trim()) 'keep' '已存在的 Target 不应被改写'
+}
+
+Test-Case 'make-patch-includes-tracked-and-new-files' {
+    $caseDir = New-ScratchCase 'make-patch'
+    $repo = Join-Path $runRoot 'repos\make-patch'
+    New-TestRepo $repo
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'v2' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $repo 'extra.txt') -Value 'added' -Encoding utf8
+    $patchPath = Join-Path $caseDir 'changes.patch'
+
+    $result = Invoke-SkillScript $makePatchScript @('-Source', $repo, '-Patch', $patchPath)
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-That (Test-Path -LiteralPath $patchPath -PathType Leaf) '补丁文件不存在'
+    $patchText = Get-Content -LiteralPath $patchPath -Raw
+    Assert-That ($patchText.Contains('diff --git a/conf.txt b/conf.txt')) '补丁应包含已跟踪文件的修改'
+    Assert-That ($patchText.Contains('new file mode')) '补丁应包含新增文件'
+    Assert-That ($patchText.Contains('extra.txt')) '补丁应包含新增文件路径'
+    Assert-OutputContains -Output $result.Output -Text 'Files: 2'
+    Assert-OutputContains -Output $result.Output -Text 'Baseline:'
+}
+
+Test-Case 'make-patch-rejects-no-changes' {
+    $caseDir = New-ScratchCase 'make-patch-empty'
+    $repo = Join-Path $runRoot 'repos\make-patch-empty'
+    New-TestRepo $repo
+    $patchPath = Join-Path $caseDir 'changes.patch'
+
+    $result = Invoke-SkillScript $makePatchScript @('-Source', $repo, '-Patch', $patchPath)
+    Assert-That ($result.ExitCode -ne 0) '没有改动时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '没有改动'
+    Assert-That (-not (Test-Path -LiteralPath $patchPath)) '失败时不应留下空补丁'
+}
+
+Test-Case 'apply-remote-applies-after-check' {
+    $caseDir = New-ScratchCase 'remote-apply'
+    $repo = Join-Path $runRoot 'repos\remote-apply'
+    New-TestRepo $repo
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'v2' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $repo 'extra.txt') -Value 'added' -Encoding utf8
+    $patchPath = Join-Path $caseDir 'changes.patch'
+    $makeResult = Invoke-SkillScript $makePatchScript @('-Source', $repo, '-Patch', $patchPath)
+    Assert-Equal ([string]$makeResult.ExitCode) '0' "生成补丁失败：$($makeResult.Output)"
+
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+
+    $result = Invoke-RemoteScript $applyScript @('-Host', 'probe@host', '-RemoteRoot', '/srv/app', '-Patch', $patchPath) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-apply'
+    Assert-OutputContains -Output $result.Output -Text 'Remote patch: /tmp/'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt') -Raw).Trim()) 'v2' '远端文件应已更新'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/extra.txt') -Raw).Trim()) 'added' '远端新增文件应已创建'
+}
+
+Test-Case 'apply-remote-rejects-check-failure' {
+    $caseDir = New-ScratchCase 'remote-apply-drift'
+    $repo = Join-Path $runRoot 'repos\remote-apply-drift'
+    New-TestRepo $repo
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'v2' -Encoding utf8
+    $patchPath = Join-Path $caseDir 'changes.patch'
+    $makeResult = Invoke-SkillScript $makePatchScript @('-Source', $repo, '-Patch', $patchPath)
+    Assert-Equal ([string]$makeResult.ExitCode) '0' "生成补丁失败：$($makeResult.Output)"
+
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'drifted' | Out-Null
+
+    $result = Invoke-RemoteScript $applyScript @('-Host', 'probe@host', '-RemoteRoot', '/srv/app', '-Patch', $patchPath) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-That ($result.ExitCode -ne 0) '--check 不通过时应失败'
+    Assert-OutputContains -Output $result.Output -Text '远端未改动'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt') -Raw).Trim()) 'drifted' 'check 失败时远端不应被改动'
+}
+
+Test-Case 'apply-remote-whatif-prints-plan' {
+    $caseDir = New-ScratchCase 'remote-apply-whatif'
+    $repo = Join-Path $runRoot 'repos\remote-apply-whatif'
+    New-TestRepo $repo
+    Set-Content -LiteralPath (Join-Path $repo 'conf.txt') -Value 'v2' -Encoding utf8
+    $patchPath = Join-Path $caseDir 'changes.patch'
+    $makeResult = Invoke-SkillScript $makePatchScript @('-Source', $repo, '-Patch', $patchPath)
+    Assert-Equal ([string]$makeResult.ExitCode) '0' "生成补丁失败：$($makeResult.Output)"
+
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+
+    $result = Invoke-RemoteScript $applyScript @('-Host', 'probe@host', '-RemoteRoot', '/srv/app', '-Patch', $patchPath, '-WhatIf') -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'git apply --check'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt') -Raw).Trim()) 'v1' 'WhatIf 不应改动远端'
+    Assert-That (-not (Test-Path -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/tmp'))) 'WhatIf 不应上传补丁'
 }
 # #endregion
 
