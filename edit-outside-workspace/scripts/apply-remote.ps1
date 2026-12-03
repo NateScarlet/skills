@@ -36,67 +36,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-CommandCapture {
-    param([string]$Executable, [string[]]$Arguments)
-
-    $output = & $Executable @Arguments 2>&1
-    $exitCode = $LASTEXITCODE
-    $text = ($output | ForEach-Object { $_.ToString() }) -join "`n"
-    return [pscustomobject]@{
-        ExitCode = $exitCode
-        Text     = $text
-    }
-}
-
-function ConvertTo-PosixSingleQuoted {
-    param([string]$Text)
-
-    return "'" + ($Text -replace "'", "'\''") + "'"
-}
-
-function Assert-UnderScratch {
-    param([string]$Path)
-
-    $separator = [System.IO.Path]::DirectorySeparatorChar
-    $normalized = [System.IO.Path]::GetFullPath($Path).Replace([System.IO.Path]::AltDirectorySeparatorChar, $separator)
-    $marker = '{0}.scratch{0}' -f $separator
-    if (-not $normalized.Contains($marker, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Path 必须位于 workspace 的 .scratch 目录下：$Path"
-    }
-}
-
-function Get-RemoteClientOptions {
-    param([switch]$ForScp)
-
-    $options = @()
-    if ($Port -gt 0) {
-        if ($ForScp) {
-            $options += @('-P', [string]$Port)
-        }
-        else {
-            $options += @('-p', [string]$Port)
-        }
-    }
-    if (-not $Interactive) {
-        $options += @('-o', 'BatchMode=yes')
-    }
-    $options += @('-o', 'ConnectTimeout=15')
-    return $options
-}
-
-function Format-CommandLine {
-    param([string]$Executable, [string[]]$Arguments)
-
-    $parts = foreach ($argument in $Arguments) {
-        if ($argument -match '[\s"]') {
-            '"' + ($argument -replace '"', '\"') + '"'
-        }
-        else {
-            $argument
-        }
-    }
-    return ((@($Executable) + @($parts)) -join ' ')
-}
+. (Join-Path $PSScriptRoot 'remote-common.ps1')
 
 # #region 参数校验
 $hostName = $RemoteHost.Trim()
@@ -133,8 +73,8 @@ $remotePatch = '/tmp/edit-outside-workspace-{0}.patch' -f [guid]::NewGuid().ToSt
 $quotedRoot = ConvertTo-PosixSingleQuoted -Text $root
 $quotedPatch = ConvertTo-PosixSingleQuoted -Text $remotePatch
 
-$scpArgs = @(Get-RemoteClientOptions -ForScp) + @($patchPath, "${hostName}:$remotePatch")
-$sshOptions = @(Get-RemoteClientOptions)
+$scpArgs = @(Get-RemoteClientOptions -Port $Port -Interactive:$Interactive -ForScp) + @($patchPath, "${hostName}:$remotePatch")
+$sshOptions = @(Get-RemoteClientOptions -Port $Port -Interactive:$Interactive)
 $checkCommand = "cd -- $quotedRoot && git apply --check --whitespace=nowarn $quotedPatch"
 $applyCommand = "cd -- $quotedRoot && git apply --whitespace=nowarn $quotedPatch"
 # Host 已校验不以 - 开头；ssh 在 host 之后不再解析选项，无需也不应插入 --

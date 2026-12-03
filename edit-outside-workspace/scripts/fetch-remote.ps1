@@ -35,53 +35,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-CommandCapture {
-    param([string]$Executable, [string[]]$Arguments)
-
-    $output = & $Executable @Arguments 2>&1
-    $exitCode = $LASTEXITCODE
-    $text = ($output | ForEach-Object { $_.ToString() }) -join "`n"
-    return [pscustomobject]@{
-        ExitCode = $exitCode
-        Text     = $text
-    }
-}
-
-function ConvertTo-PosixSingleQuoted {
-    param([string]$Text)
-
-    return "'" + ($Text -replace "'", "'\''") + "'"
-}
-
-function Assert-UnderScratch {
-    param([string]$Path)
-
-    $separator = [System.IO.Path]::DirectorySeparatorChar
-    $normalized = [System.IO.Path]::GetFullPath($Path).Replace([System.IO.Path]::AltDirectorySeparatorChar, $separator)
-    $marker = '{0}.scratch{0}' -f $separator
-    if (-not $normalized.Contains($marker, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Target 必须位于 workspace 的 .scratch 目录下：$Path"
-    }
-}
-
-function Get-RemoteClientOptions {
-    param([switch]$ForScp)
-
-    $options = @()
-    if ($Port -gt 0) {
-        if ($ForScp) {
-            $options += @('-P', [string]$Port)
-        }
-        else {
-            $options += @('-p', [string]$Port)
-        }
-    }
-    if (-not $Interactive) {
-        $options += @('-o', 'BatchMode=yes')
-    }
-    $options += @('-o', 'ConnectTimeout=15')
-    return $options
-}
+. (Join-Path $PSScriptRoot 'remote-common.ps1')
 
 # #region 参数校验
 $hostName = $RemoteHost.Trim()
@@ -121,23 +75,7 @@ if (Test-Path -LiteralPath $targetPath) {
 # #endregion
 
 # #region 探测远端路径
-$quotedRemote = ConvertTo-PosixSingleQuoted -Text $remote
-$probeCommand = "if [ -L $quotedRemote ]; then printf link; elif [ -d $quotedRemote ]; then printf dir; elif [ -f $quotedRemote ]; then printf file; else printf missing; fi"
-# Host 已校验不以 - 开头；ssh 在 host 之后不再解析选项，无需也不应插入 --
-$sshArgs = @(Get-RemoteClientOptions) + @($hostName, $probeCommand)
-$probe = Invoke-CommandCapture -Executable 'ssh' -Arguments $sshArgs
-if ($probe.ExitCode -ne 0) {
-    throw "ssh 探测远端路径失败（exit $($probe.ExitCode)）：$($probe.Text)"
-}
-
-# ssh 可能把主机警告等文本混进输出，取最后一个可识别的类型标记
-$kind = ($probe.Text -split "`n" |
-        ForEach-Object { $_.Trim() } |
-        Where-Object { $_ -in @('dir', 'file', 'link', 'missing') } |
-        Select-Object -Last 1)
-if ($null -eq $kind) {
-    throw "ssh 探测输出无法识别：$($probe.Text)"
-}
+$kind = Get-RemotePathKind -HostName $hostName -Port $Port -Interactive:$Interactive -RemotePath $remote
 switch ($kind) {
     'link' {
         # 补丁按普通文件应用，会把远端符号链接替换成普通文件，链接指向的目标不再生效
@@ -156,7 +94,7 @@ switch ($kind) {
 $stagingPath = '{0}.partial-{1}' -f $targetPath, (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
 New-Item -ItemType Directory -Force -Path $stagingPath | Out-Null
 
-$scpArgs = @(Get-RemoteClientOptions -ForScp)
+$scpArgs = @(Get-RemoteClientOptions -Port $Port -Interactive:$Interactive -ForScp)
 if ($kind -eq 'dir') {
     $scpArgs += '-r'
 }

@@ -5,23 +5,34 @@
 
 .DESCRIPTION
 按 Source 的类型路由：
+- ssh://[user@]host[:port]/绝对路径：只读复制远端到 Target 并提交基线（内部转 fetch-remote.ps1）。
 - 自由文件：复制到 Target，并校验哈希。
 - 受 git 管理的文件或目录：把 Source 所在仓库（含 .git 与工作树）复制到 Target（Target 是副本目录），丢弃未提交与未跟踪内容使其只含已提交内容，并打印要改的文件在副本里的 Work path。
 Target 必须不存在；脚本不改动 Source。
 #>
 [CmdletBinding()]
 param(
-    # workspace 外的原文件，或受 git 管理的文件/目录
+    # workspace 外的原文件、受 git 管理的文件/目录，或 ssh:// 目标
     [Parameter(Mandatory)]
     [string]$Source,
 
-    # workspace 内 .scratch 下的副本路径：自由文件为文件路径，git 仓库为克隆目录
+    # workspace 内 .scratch 下的副本路径：自由文件为文件路径，git 仓库与 SSH 目标为副本目录
     [Parameter(Mandatory)]
-    [string]$Target
+    [string]$Target,
+
+    # SSH 目标专用：允许 ssh 交互提示（口令、主机指纹）；默认 BatchMode 以免非交互环境挂起
+    [switch]$Interactive
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($Source.StartsWith('ssh://', [System.StringComparison]::OrdinalIgnoreCase)) {
+    . (Join-Path $PSScriptRoot 'remote-common.ps1')
+    $remote = ConvertFrom-SshUri -Uri $Source
+    & (Join-Path $PSScriptRoot 'fetch-remote.ps1') -RemoteHost $remote.Host -RemotePath $remote.RemotePath -Port $remote.Port -Target $Target -Interactive:$Interactive
+    return
+}
 
 function Read-GitOutput {
     param([string[]]$Arguments)

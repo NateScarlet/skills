@@ -23,28 +23,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Invoke-CommandCapture {
-    param([string]$Executable, [string[]]$Arguments)
-
-    $output = & $Executable @Arguments 2>&1
-    $exitCode = $LASTEXITCODE
-    $text = ($output | ForEach-Object { $_.ToString() }) -join "`n"
-    return [pscustomobject]@{
-        ExitCode = $exitCode
-        Text     = $text
-    }
-}
-
-function Assert-UnderScratch {
-    param([string]$Path)
-
-    $separator = [System.IO.Path]::DirectorySeparatorChar
-    $normalized = [System.IO.Path]::GetFullPath($Path).Replace([System.IO.Path]::AltDirectorySeparatorChar, $separator)
-    $marker = '{0}.scratch{0}' -f $separator
-    if (-not $normalized.Contains($marker, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "路径必须位于 workspace 的 .scratch 目录下：$Path"
-    }
-}
+. (Join-Path $PSScriptRoot 'remote-common.ps1')
 
 # #region 参数校验
 $sourcePath = (Resolve-Path -LiteralPath $Source).Path

@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-验证 clone.ps1 与 deploy.ps1 的两条路由及失败分支。
+验证 clone.ps1 与 deploy.ps1 的三条路由（自由文件 / git 仓库 / SSH 目标）及失败分支。
 
 .DESCRIPTION
 仓库、克隆与备份都建在 workspace 的 .scratch/tests-clone-deploy/run-<时间戳> 下，运行后保留；
@@ -659,6 +659,142 @@ Test-Case 'apply-remote-whatif-prints-plan' {
     Assert-OutputContains -Output $result.Output -Text 'git apply --check'
     Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt') -Raw).Trim()) 'v1' 'WhatIf 不应改动远端'
     Assert-That (-not (Test-Path -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/tmp'))) 'WhatIf 不应上传补丁'
+}
+# #endregion
+
+# #region SSH 路由：clone.ps1 / deploy.ps1 直接接受 ssh://
+Test-Case 'clone-routes-ssh-file' {
+    $caseDir = New-ScratchCase 'clone-ssh-file'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+
+    $result = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host/srv/app/conf.txt', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-file'
+    Assert-OutputContains -Output $result.Output -Text 'Apply root: /srv/app'
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $target 'conf.txt') -Raw).Trim()) 'v1' '副本内容'
+    Assert-Equal (Read-GitOutput @('-C', $target, 'rev-list', '--count', 'HEAD')) '1' '基线提交数'
+}
+
+Test-Case 'clone-routes-ssh-dir-with-port' {
+    $caseDir = New-ScratchCase 'clone-ssh-dir-port'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content '<h1>hi</h1>' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $copy = Join-Path $target 'site'
+
+    $result = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host:2222/srv/site', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-dir'
+    Assert-OutputContains -Output $result.Output -Text ('Work path: ' + $copy)
+    Assert-Equal ((Get-Content -LiteralPath (Join-Path $copy 'index.html') -Raw).Trim()) '<h1>hi</h1>' '副本内容'
+}
+
+Test-Case 'clone-rejects-ssh-uri-without-host' {
+    $caseDir = New-ScratchCase 'clone-ssh-no-host'
+    $target = Join-Path $caseDir 'copy'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', 'ssh:///srv/app/conf.txt', '-Target', $target) -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) '缺少主机时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '主机'
+    Assert-That (-not (Test-Path -LiteralPath $target)) '失败时不应留下 Target'
+}
+
+Test-Case 'clone-rejects-ssh-uri-with-invalid-port' {
+    $caseDir = New-ScratchCase 'clone-ssh-bad-port'
+    $target = Join-Path $caseDir 'copy'
+
+    $result = Invoke-SkillScript $cloneScript @('-Source', 'ssh://probe@host:70000/srv/app/conf.txt', '-Target', $target) -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) '端口越界时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '端口'
+}
+
+Test-Case 'deploy-routes-ssh-dir' {
+    $caseDir = New-ScratchCase 'deploy-ssh-dir'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content 'v1' | Out-Null
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/css/site.css' -Content 'body{}' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $cloneResult = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host/srv/site', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    $workPath = Join-Path $target 'site'
+    Set-Content -LiteralPath (Join-Path $workPath 'index.html') -Value 'v2' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $workPath 'new.txt') -Value 'added' -Encoding utf8
+
+    $result = Invoke-RemoteScript $deployScript @('-Source', $workPath, '-Target', 'ssh://probe@host/srv/site') -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-apply'
+    Assert-OutputContains -Output $result.Output -Text 'Backup: '
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html') -Raw).Trim()) 'v2' '远端文件应已更新'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/site/new.txt') -Raw).Trim()) 'added' '远端新增文件应已创建'
+
+    $trash = Join-Path $fakeWorkspace '.trash'
+    Assert-That (Test-Path -LiteralPath $trash -PathType Container) '.trash 应已创建'
+    $backupDirs = @(Get-ChildItem -LiteralPath $trash -Directory | Where-Object { $_.Name -like 'ssh-*' })
+    Assert-That ($backupDirs.Count -ge 1) '应生成远端备份目录'
+    $backupFile = Get-ChildItem -LiteralPath $backupDirs[-1].FullName -Recurse -File | Where-Object { $_.Name -eq 'index.html' } | Select-Object -First 1
+    Assert-That ($null -ne $backupFile) '备份应包含原始 index.html'
+    Assert-Equal ((Get-Content -LiteralPath $backupFile.FullName -Raw).Trim()) 'v1' '备份内容应为改动前'
+}
+
+Test-Case 'deploy-routes-ssh-file' {
+    $caseDir = New-ScratchCase 'deploy-ssh-file'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $cloneResult = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host/srv/app/conf.txt', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    Set-Content -LiteralPath (Join-Path $target 'conf.txt') -Value 'v2' -Encoding utf8
+
+    $result = Invoke-RemoteScript $deployScript @('-Source', $target, '-Target', 'ssh://probe@host/srv/app/conf.txt') -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'Mode: ssh-apply'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/app/conf.txt') -Raw).Trim()) 'v2' '远端文件应已更新'
+}
+
+Test-Case 'deploy-ssh-rejects-drift' {
+    $caseDir = New-ScratchCase 'deploy-ssh-drift'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $cloneResult = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host/srv/site', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    $workPath = Join-Path $target 'site'
+    Set-Content -LiteralPath (Join-Path $workPath 'index.html') -Value 'v2' -Encoding utf8
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content 'drifted' | Out-Null
+
+    $result = Invoke-RemoteScript $deployScript @('-Source', $workPath, '-Target', 'ssh://probe@host/srv/site') -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-That ($result.ExitCode -ne 0) '--check 不通过时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '远端未改动'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html') -Raw).Trim()) 'drifted' 'check 失败时远端不应被改动'
+}
+
+Test-Case 'deploy-ssh-whatif-prints-plan' {
+    $caseDir = New-ScratchCase 'deploy-ssh-whatif'
+    $fakeRemote = New-FakeRemote $caseDir
+    Set-FakeRemoteFile -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html' -Content 'v1' | Out-Null
+    $target = Join-Path $caseDir 'copy'
+    $cloneResult = Invoke-RemoteScript $cloneScript @('-Source', 'ssh://probe@host/srv/site', '-Target', $target) -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$cloneResult.ExitCode) '0' "克隆失败：$($cloneResult.Output)"
+    $workPath = Join-Path $target 'site'
+    Set-Content -LiteralPath (Join-Path $workPath 'index.html') -Value 'v2' -Encoding utf8
+
+    $result = Invoke-RemoteScript $deployScript @('-Source', $workPath, '-Target', 'ssh://probe@host/srv/site', '-WhatIf') -CaseDir $caseDir -FakeRemote $fakeRemote
+    Assert-Equal ([string]$result.ExitCode) '0' "退出码，输出：$($result.Output)"
+    Assert-OutputContains -Output $result.Output -Text 'WhatIf'
+    Assert-Equal ((Get-Content -LiteralPath (Get-FakeRemotePath -FakeRemote $fakeRemote -PosixPath '/srv/site/index.html') -Raw).Trim()) 'v1' 'WhatIf 不应改动远端'
+    $patchFiles = @(Get-ChildItem -LiteralPath $target -Filter 'deploy-*.patch' -File -ErrorAction SilentlyContinue)
+    Assert-Equal ([string]$patchFiles.Count) '0' 'WhatIf 不应生成补丁'
+}
+
+Test-Case 'deploy-rejects-ssh-uri-without-path' {
+    $repo = Join-Path $runRoot 'repos\deploy-ssh-no-path'
+    New-TestRepo $repo
+
+    $result = Invoke-SkillScript $deployScript @('-Source', $repo, '-Target', 'ssh://probe@host') -CeilingDirectory $runRoot
+    Assert-That ($result.ExitCode -ne 0) '缺少远端路径时应当失败'
+    Assert-OutputContains -Output $result.Output -Text '绝对路径'
 }
 # #endregion
 

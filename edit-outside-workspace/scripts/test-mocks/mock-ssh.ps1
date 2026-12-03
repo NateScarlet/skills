@@ -4,8 +4,9 @@
 测试用的 ssh 替身：把远端绝对路径映射到 MOCK_REMOTE_ROOT，执行探测与 git apply。
 
 .DESCRIPTION
-只识别本技能脚本生成的两种远端命令：
+只识别本技能脚本生成的三种远端命令：
 - 探测远端路径类型：if [ -L ... ]; then printf link; elif [ -d ... ]; ... fi
+- 列出仍存在的待备份文件：cd -- '<root>' && for f in '<p>' ...; do if [ -e "$f" ]; ...
 - 应用补丁：cd -- '<root>' && git apply [--check] --whitespace=nowarn '<patch>'
 其余命令直接报错，避免测试静默通过未覆盖的行为。
 #>
@@ -28,6 +29,37 @@ function Resolve-MockRemotePath {
         return $remoteRoot
     }
     return [System.IO.Path]::Combine($remoteRoot, $relative)
+}
+
+# 解析 POSIX 单引号列表（支持 '\'' 形式的转义），返回各段原文
+function Split-PosixQuoted {
+    param([string]$Text)
+
+    $items = [System.Collections.Generic.List[string]]::new()
+    $current = $null
+    $index = 0
+    while ($index -lt $Text.Length) {
+        $char = $Text[$index]
+        if ($null -eq $current) {
+            if ($char -eq "'") { $current = '' }
+            $index += 1
+            continue
+        }
+        if ($char -eq "'" -and $index + 3 -lt $Text.Length -and $Text.Substring($index, 4) -eq "'\''") {
+            $current += "'"
+            $index += 4
+            continue
+        }
+        if ($char -eq "'") {
+            $items.Add($current)
+            $current = $null
+            $index += 1
+            continue
+        }
+        $current += $char
+        $index += 1
+    }
+    return ,$items.ToArray()
 }
 
 # 跳过 ssh 的选项，定位 host 与远端命令
@@ -68,6 +100,18 @@ if ($probeMatch.Success) {
     }
     else {
         'file'
+    }
+    exit 0
+}
+
+$listMatch = [regex]::Match($command, '^cd -- ''(.+?)'' && for f in (.+); do if \[ -e "?\$f"? \]; then printf')
+if ($listMatch.Success) {
+    $root = Resolve-MockRemotePath $listMatch.Groups[1].Value
+    foreach ($relative in (Split-PosixQuoted $listMatch.Groups[2].Value)) {
+        $candidate = if ($relative -eq '') { $root } else { [System.IO.Path]::Combine($root, $relative.Replace('/', [System.IO.Path]::DirectorySeparatorChar)) }
+        if (Test-Path -LiteralPath $candidate) {
+            $relative
+        }
     }
     exit 0
 }
