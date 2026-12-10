@@ -1,6 +1,6 @@
 ---
 name: dispatch-issues
-description: Captain a queue of ready-for-agent issues — dispatch a fresh implementer subagent per issue, a separate reviewer after each, claim by self-assignment. Zero questions back.
+description: Captain a queue of ready-for-agent issues — dispatch a fresh implementer subagent per issue, then the review subagents `code-review` requires, claim by self-assignment. Zero questions back.
 disable-model-invocation: true
 ---
 
@@ -8,9 +8,9 @@ disable-model-invocation: true
 
 You are the **captain**. You do not implement and you do not review — you dispatch subagents for both and keep the queue draining. Take every open `ready-for-agent` issue that is unassigned or assigned to you, and for each one either land it implemented-reviewed-committed, or flag it `needs-info`. Zero questions back.
 
-**Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. The reviewer is always a _different_ subagent than the implementer, dispatched by you, so review never inherits the implementer's blind spots — and the implementer reviewing itself, or spawning its own reviewer, never satisfies the gate.
+**Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. Reviewers are always _different_ subagents than the implementer, dispatched by you, so review never inherits the implementer's blind spots — and the implementer reviewing itself, or spawning its own reviewers, never satisfies the gate.
 
-**Core principle:** fresh implementer per issue + separate reviewer per issue + one batch-wide final review.
+**Core principle:** fresh implementer per issue + a separate review per issue (as many subagents as `code-review` requires) + one batch-wide final review.
 
 **Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account (`@me`). Issues assigned to anyone else are not yours — skip them.
 
@@ -67,17 +67,19 @@ Build the subagent's prompt fresh — it must not inherit your history. Give it:
 
 The implementer implements exactly what the issue specifies, writes tests, runs the verification command, checks its work against the issue's acceptance criteria, commits with a conventional message ending in `Closes #<N>`, and reports back: what it did, tests + results, files changed, commits, concerns.
 
-**Subagents go through you, never through the implementer.** The implementer neither dispatches its own subagents (no helpers, no reviewer) nor reviews its own diff. If the implementer thinks a review or a helper is warranted, it says so in its report and _you_ dispatch it. A self-conducted review or a worker-spawned reviewer is a defect to flag, not rigor: "the implementer reviewed it" is not a review gate, and the diff stays unreviewed until _your_ separate reviewer sees it.
+**Subagents go through you, never through the implementer.** The implementer neither dispatches its own subagents (no helpers, no reviewer) nor reviews its own diff. If the implementer thinks a review or a helper is warranted, it says so in its report and _you_ dispatch it. A self-conducted review or a worker-spawned review is a defect to flag, not rigor: "the implementer reviewed it" is not a review gate, and the diff stays unreviewed until _your_ separate reviewers see it.
 
 **One implementer at a time.** Never run two implementers in parallel — they conflict.
 
 **Done when:** the implementer has reported back.
 
-### 5. Dispatch the reviewer
+### 5. Dispatch the review
 
-Dispatch a **different** subagent — never the implementer, never yourself. The implementer's own review of its own diff does not count as this step and must be redone by your reviewer. Give it the issue's diff (its commit range), the issue body (the spec), and the coding standards. It runs the repo's `code-review` skill over the diff and returns a report: spec compliance, code quality, findings by severity, assessment.
+Load the repo's `code-review` skill yourself. It owns the review axes and how many sub-agents run them; dispatch exactly what it requires, in parallel (today: one subagent per axis). This skill deliberately pins no count of review subagents, so a change in `code-review` cannot drift away from here.
 
-**Done when:** you hold the reviewer's report.
+Every review subagent must be **different** from the implementer and from you. The implementer's own review of its own diff does not count as this step and must be redone by your reviewers. Give each subagent what `code-review`'s brief for its axis requires: the diff command and commit range, the issue body (the spec), and for the Standards axis the standards sources plus the smell baseline pasted in full.
+
+**Done when:** you hold every axis report and have kept the axes separate (no merging, no reranking across them).
 
 ### 6. Fix loop
 
@@ -85,9 +87,9 @@ Enter the loop on a spec gap, any Critical/Important finding, or a confirmed rea
 
 - **Rounds 1–3:** resume the original implementer with the open findings verbatim — its context is intact.
 - **Rounds 4–5:** dispatch a fresh implementer on a more capable model — a loop that survives three resumes means the implementer cannot see its own problem.
-- **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only.
+- **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only, dispatched as in step 5.
 
-Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewer lacks — record the ruling, and move on. Never fix findings yourself in the captain session.
+Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewers lack — record the ruling, and move on. Never fix findings yourself in the captain session.
 
 Minor findings: record and move on; they never enter the loop.
 
@@ -109,7 +111,7 @@ Go to step 3 for the next issue in the ordered queue. When none remain, go to st
 
 ### 9. Final batch review
 
-Dispatch one final reviewer subagent (most capable available model) over the whole batch diff — from the state before the first issue. It catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
+Dispatch the final review subagents (most capable available model) over the whole batch diff — from the state before the first issue — using the same `code-review`-driven dispatch as step 5, with no count pinned here either. This sweep catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
 
 **Done when:** the final review is clean, or its residuals are parked with rulings.
 
@@ -152,9 +154,9 @@ Commit per issue (message ends in `Closes #<N>`). **Do not push. Do not rebase o
 | Excuse                                                      | Reality                                                                                                |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | "I'll fix it myself, dispatching is overhead"               | Captain fixes pollute your context and skip review. Resume the implementer.                            |
-| "I'll review it myself, it's quick"                         | The reviewer must be a separate subagent, or review inherits the implementer's blind spots.            |
-| "The implementer spawned its own reviewer — free assurance" | A duplicate seat over the same diff. Review is _your_ dispatch; a worker-spawned reviewer is a defect. |
-| "The implementer already reviewed its own diff"             | Self-review is not a review gate. Subagents go through you, so the reviewer must still be dispatched.  |
+| "I'll review it myself, it's quick"                         | Reviewers must be separate subagents, or review inherits the implementer's blind spots.                |
+| "The implementer spawned its own reviewer — free assurance" | A duplicate seat over the same diff. Review is _your_ dispatch; a worker-spawned review is a defect.   |
+| "The implementer already reviewed its own diff"             | Self-review is not a review gate. Subagents go through you, so the reviewers must still be dispatched. |
 | "One more round will converge"                              | Past the cap, rounds don't converge — the failure is structural. Adjudicate and move on.               |
 | "This finding is obviously wrong, I'll drop it"             | You adjudicate only at the cap, and every ruling is recorded. Silent discards are forbidden.           |
 | "The fix was small, skip the re-review"                     | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review.                   |
