@@ -23,8 +23,11 @@ pnpx skills add NateScarlet/skills
 | `debug-live-browser` | Debugs inside an already-open browser tab without reloading it by running JavaScript through a loopback relay after pasting a one-line connect command into DevTools. |
 | `debug-obsidian-plugin` | Debugs an Obsidian plugin (inspecting UI, reloading on changes, stepping through logic over CDP) in an isolated Obsidian instance that leaves the main session untouched. |
 | `dispatch-issues` | Runs a queue of `ready-for-agent` issues by dispatching one implementer subagent per issue plus the review subagents `code-review` requires, claiming each issue by self-assignment. |
-| `dsh-sandbox` | Diagnoses and works around DSH sandbox restrictions when a command fails only inside a DSH session. |
 | `edit-outside-workspace` | Edits files outside the current workspace safely by cloning them into `.scratch`, then deploying changes with backups kept in `.trash`. |
 | `errors-to-issues` | Reviews recent application errors and files `ready-for-agent` issues with agent briefs for problems whose root cause is clear or whose observability is missing. |
 | `git-rebase` | Rebases the current branch onto a target, resolves conflicts, or completes an in-progress rebase, with autosquash and todo-list support. |
 | `sqlite-migration` | Adds, modifies, or versions a SQLite schema with migration scripts. |
+
+## DSH skills
+
+Skills for DeepSeek Harness (DSH) are documented in [dsh/README.md](dsh/README.md).
