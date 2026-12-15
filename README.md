@@ -1,5 +1,7 @@
 # Skills
 
+English | [简体中文](README.zh.md)
+
 A collection of agent skills: reusable instruction sets that teach coding agents how to handle specific tasks. Each skill lives in its own folder with a `SKILL.md`.
 
 ## Install
