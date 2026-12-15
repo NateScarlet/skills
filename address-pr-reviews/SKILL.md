@@ -23,13 +23,13 @@ This automatically searches for the PR corresponding to the current branch and d
 - **PR Global Comments** — timeline comments not linked to specific lines
 - **Inline Review Threads** — review comments tied to specific lines of code
 
-*To save tokens on repeated runs, `overview` defaults to omitting threads whose comments were already shown to you in this session* (detected from the DSH session history via `DSH_SESSION_JSONL`). It prints how many threads were skipped. Add `--all` to force showing every thread again:
+*To save tokens on repeated runs, `overview` defaults to omitting threads whose comments were already shown to you in this session.* It prints how many threads were skipped. Add `--all` to force showing every thread again:
 
 ```bash
 python review.py overview --all
 ```
 
-If `DSH_SESSION_JSONL` is not set, nothing is omitted and behavior is unchanged. Running without the `zstandard` package raises an error (install it with `pip install zstandard`).
+依赖 `zstandard`，缺失时命令报错（`pip install zstandard`）。
 
 Each inline comment is shown with its timestamp. On repeated runs in the same session, `overview` also surfaces feedback that was added after you began, so reviewer comments arriving mid-work do not go unnoticed. See Step 4 for how to act on that.
 
@@ -115,7 +115,6 @@ Apply the todo file:
 python review.py apply <todo_file_path>
 ```
 
-- All blocks are batched into a single GraphQL request.
 - If a reply message contains a literal `---` line, escape it as `\---`.
 
 #### 3. For Global PR Comments

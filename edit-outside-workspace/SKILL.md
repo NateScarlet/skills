@@ -5,7 +5,7 @@ description: 修改当前 workspace（工作区）之外的文件时使用：目
 
 # 修改工作区外的文件
 
-写 workspace 外的路径会被沙箱拒绝。本技能把改动做在 workspace 内 .scratch 的工作副本上，再用 [deploy.ps1](scripts/deploy.ps1) 应用到原位置。两个脚本按目标自动路由：[clone.ps1](scripts/clone.ps1) 接受本地路径或 `ssh://` 目标并建立工作副本，deploy.ps1 按 Target 走自由文件、git 仓库或 SSH 补丁三条路径；SSH 分支内部复用 [fetch-remote.ps1](scripts/fetch-remote.ps1)、[make-patch.ps1](scripts/make-patch.ps1) 与 [apply-remote.ps1](scripts/apply-remote.ps1)，正常流程不需要直接调用。命令示例用 pwsh。
+写 workspace 外的路径会被沙箱拒绝。本技能把改动做在 workspace 内 .scratch 的工作副本上，再用 [deploy.ps1](scripts/deploy.ps1) 应用到原位置。两个脚本按目标自动路由：[clone.ps1](scripts/clone.ps1) 接受本地路径或 `ssh://` 目标并建立工作副本，deploy.ps1 按 Target 走自由文件、git 仓库或 SSH 补丁三条路径。命令示例用 pwsh。
 
 ## Step 1: 判定目标
 
@@ -32,8 +32,8 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径或 ssh://user@host/�
 ```
 
 - **自由文件**：Target 是副本的文件路径，脚本复制原文件并校验哈希。
-- **git 仓库**：Target 是副本目录，脚本把来源所在仓库（含 `.git` 与工作树）复制到该路径，再在副本里重置到 HEAD 并清理，使其只含已提交内容；打印 `Repo`、`Clone`、`Branch`、`Commit` 与 `Work path`，后续改动做在 Work path。来源是仓库内的单个文件时同样复制整个仓库，Work path 指向副本里的对应文件。用文件复制而非 `git clone`，是因为沙箱禁止命名管道，`git clone` 会 spawn `upload-pack` / `sh.exe`。
-- **SSH 目标**：Source 写成 `ssh://` 时脚本只读复制远端，再以复制到的磁盘内容提交基线；与本地 git 仓库不同，它不 reset 到 HEAD——远端未提交的改动就是基线内容。打印 `Mode: ssh-file` / `ssh-dir`、`Copy`、`Git root`、`Work path` 与 `Apply root`。远端目录自带 `.git` 时沿用其仓库，被 `.gitignore` 排除的文件不进入基线，补丁也不会覆盖它们。默认 BatchMode 非交互；口令认证加 `-Interactive`。
+- **git 仓库**：Target 是副本目录，副本只含来源仓库已提交的内容；打印 `Repo`、`Clone`、`Branch`、`Commit` 与 `Work path`，后续改动做在 Work path。来源是仓库内的单个文件时同样复制整个仓库，Work path 指向副本里的对应文件。
+- **SSH 目标**：Source 写成 `ssh://` 时脚本只读复制远端，以复制到的磁盘现状作为基线（远端未提交的改动同样在基线内）。打印 `Mode: ssh-file` / `ssh-dir`、`Copy`、`Git root`、`Work path` 与 `Apply root`。远端目录自带 `.git` 时沿用其仓库，被 `.gitignore` 排除的文件不进入基线，补丁也不会覆盖它们。默认 BatchMode 非交互；口令认证加 `-Interactive`。
 - **目标不存在**（新建文件）：只有自由文件会这样，不调用 clone.ps1，直接在 Target 新建副本再编辑；deploy.ps1 对不存在的目标不产生备份。
 - Target 必须不存在；来源是目录却不受 git 管理时脚本报错，SSH 目标则要求 Target 位于 .scratch 下。
 - 克隆带自己的 `.git`，位于 .scratch 内，所以建分支与提交都不需要越界。
@@ -50,7 +50,7 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径或 ssh://user@host/�
    ```pwsh
    pwsh "<技能目录>/scripts/deploy.ps1" -Source "<副本>" -Target "<原路径>"
    ```
-   deploy.ps1 判定 Target 不受 git 管理后走文件模式：从 Source 所在的 .scratch 推导 workspace 根，把原文件备份到同级 .trash、覆盖、校验哈希；Source 不在 .scratch 下时直接报错。
+   deploy.ps1 对不受 git 管理的 Target 走文件模式：把原文件备份到同级 .trash、覆盖并校验哈希；Source 不在 .scratch 下时直接报错。
 4. 用户执行后复核原路径与副本的哈希。用户要求代为部署时，按「部署时的沙箱外执行」提权跑同一条命令，执行后同样复核。
 
 完成标准：原路径与副本哈希相等；报告含原路径、备份路径与部署方式（用户执行 / agent 代执行）。
@@ -74,7 +74,7 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径或 ssh://user@host/�
    ```pwsh
    pwsh "<技能目录>/scripts/deploy.ps1" -Source "<克隆>" -Target "<仓库根>"
    ```
-   deploy.ps1 判定 Target 受 git 管理后走 git 模式：校验 Source 没有未提交改动、Target 不在 detached HEAD，把 Source 的 HEAD 提交取进目标仓库（`git fetch`），确认它领先目标当前分支且有共同历史后用 `--no-ff` 合并；不创建提交。合并失败时目标仓库可能停在冲突状态，脚本会给出 `merge --continue` / `merge --abort` 两条出路，由用户处理。
+   deploy.ps1 对受 git 管理的 Target 走 git 模式：要求 Source 没有未提交改动、Target 不在 detached HEAD，然后用 `--no-ff` 把 Source 的 HEAD 合并进 Target 当前分支，不创建提交。合并失败时目标仓库可能停在冲突状态，脚本会给出 `merge --continue` / `merge --abort` 两条出路，由用户处理。
 6. 用户执行后复核 `git -C "<仓库根>" log -3 --oneline` 与合并提交的两个父提交。用户要求代为部署时，按「部署时的沙箱外执行」提权跑同一条命令，执行后同样复核。
 
 完成标准：合并提交出现在仓库当前分支；报告含分支名、来源提交、合并提交、部署方式；克隆保留在 .scratch 供核对。
@@ -92,7 +92,7 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径或 ssh://user@host/�
    ```pwsh
    pwsh "<技能目录>/scripts/deploy.ps1" -Source "<Git root>" -Target "ssh://<user@host>[:<端口>]/abs/path" [-Interactive] [-WhatIf]
    ```
-   deploy.ps1 识别 `ssh://` 目标后走远端分支：先在副本目录生成补丁（复用 make-patch.ps1），再按补丁文件清单把远端仍存在的文件备份到 workspace 的 `.trash/ssh-<时间戳>/`，然后把补丁上传到远端 `/tmp`，`git apply --check` 通过后才执行 `git apply`（复用 apply-remote.ps1）。备份在 apply 之前完成，备份、上传或 `--check` 失败时远端都不改动；`--check` 失败通常说明远端已变化，重新 clone 后重做。`-WhatIf` 只打印补丁与备份计划，不生成补丁、不改远端。
+   deploy.ps1 识别 `ssh://` 目标后：生成补丁，把远端仍存在的文件备份到 workspace 的 `.trash/ssh-<时间戳>/`，补丁上传到远端临时路径且 `git apply --check` 通过后才应用。备份在 apply 之前完成，备份、上传或 `--check` 失败时远端都不改动；`--check` 失败通常说明远端已变化，重新 clone 后重做。`-WhatIf` 只打印补丁与备份计划，不生成补丁、不改远端。
 5. 用户执行后（或代为执行后）以输出复核：`Backup`、`Mode: ssh-apply`、`Remote root`、`Remote patch`。补丁与备份分别保留在 .scratch 与 .trash 供核对。
 
 完成标准：行为与分支 B 同构——clone → 改 → deploy；补丁已在远端 `--check` 通过后应用，原文件已备份；报告含 Host、Remote root、补丁路径、远端临时补丁路径与备份目录。
@@ -113,5 +113,5 @@ pwsh "<技能目录>/scripts/clone.ps1" -Source "<原路径或 ssh://user@host/�
 - **部署只走 deploy.ps1。** Why：脚本统一做来源清洁、目标分支、远端漂移、备份与 `--check` 的校验，手写 Copy-Item、git merge 或 scp 会漏掉其中一步。✅ 用 deploy.ps1 完成文件覆盖、提交合并或远端补丁应用。❌ 临时拼 Copy-Item / git merge / scp 完成部署。
 - **提交不是部署，部署脚本不创建提交。** Why：提交与合并是两个可以分开核对的动作，混在一起就没法只做其中一个；部署脚本顺手提交还会让回滚失去独立的落点。✅ agent 在克隆里提交，再用 deploy.ps1 合并。❌ 在部署脚本里 add/commit 后再 merge。
 - **SSH 分支的改动不提交。** Why：补丁必须来自「基线 HEAD .. 工作树」的差异，提交会把改动挪进历史，deploy.ps1 只能看到空差异。✅ 只改 Work path，用 deploy.ps1 导出补丁。❌ 在副本里 commit 后再部署。
-- **远端改动只走 deploy.ps1（内部经 apply-remote.ps1）。** Why：脚本先备份、再 `--check`、最后 `git apply`，在不匹配时于修改前拦下；直接覆盖会绕过校验，也拿不到补丁与备份留痕。✅ 用 deploy.ps1 应用远端补丁。❌ 直接 scp 本地文件覆盖远端。
+- **远端改动只走 deploy.ps1。** Why：脚本先备份、再 `--check`、最后 `git apply`，在不匹配时于修改前拦下；直接覆盖会绕过校验，也拿不到补丁与备份留痕。✅ 用 deploy.ps1 应用远端补丁。❌ 直接 scp 本地文件覆盖远端。
 - **.scratch 与 .trash 只增不删。** Why：副本与备份是回滚和核对的依据，清理由用户手动完成。✅ 报告路径后原样保留。❌ 用 Remove-Item 顺手清理。
