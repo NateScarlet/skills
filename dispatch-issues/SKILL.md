@@ -14,7 +14,7 @@ You are the **captain**. You do not implement and you do not review — you disp
 
 **Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account (`@me`). Issues assigned to anyone else are not yours — skip them.
 
-**Claim marker:** claiming an issue = assigning it to `@me`. The `ready-for-agent` label stays on, so a claimed issue remains in the queue — that is what lets an interrupted run resume. A claim tells _other_ captains the issue is taken.
+**Claim marker:** claiming an issue = assigning it to `@me`. Claim **before** starting the work, never after finishing it. The `ready-for-agent` label stays on, so a claimed issue remains in the queue — that is what lets an interrupted run resume. A claim tells _other_ captains the issue is taken.
 
 ## Steps
 
@@ -52,11 +52,23 @@ Before dispatching, check the current unpushed state (`git log --oneline @{u}..H
 
 - **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment (with the disclaimer below) stating what's missing, advance. Removing the label here is a state change — the issue is no longer ready — not the dequeue signal (that is the assignment). Do not ask the user — asking stalls the whole queue on one issue.
 - **Blocked?** Skip, leave unassigned, advance. (It re-enters the queue on a later run once its blocker is done.)
-- **Ready?** Proceed.
+- **Ready?** Claim it (step 4), then proceed.
 
 **Done when:** the issue is classified and, if not ready, handled and left behind.
 
-### 4. Dispatch the implementer
+### 4. Claim the issue
+
+```pwsh
+gh issue edit <N> --add-assignee @me
+```
+
+That assignment is the claim, and it happens **before** any work starts. Leave the `ready-for-agent` label in place. (The issue stays in _your_ queue by design; your ordered sequence from step 2 is what stops you re-processing it this run.)
+
+Do not defer the claim until the work is done: an unassigned issue looks free, so a captain that assigns only at the end leaves the entire implement-and-review window open for someone else to work on the same issue in parallel.
+
+**Done when:** the issue is assigned to `@me`.
+
+### 5. Dispatch the implementer
 
 Build the subagent's prompt fresh — it must not inherit your history. Give it:
 
@@ -73,7 +85,7 @@ The implementer implements exactly what the issue specifies, writes tests, runs 
 
 **Done when:** the implementer has reported back.
 
-### 5. Dispatch the review
+### 6. Dispatch the review
 
 Load the repo's `code-review` skill yourself. It owns the review axes and how many sub-agents run them; dispatch exactly what it requires, in parallel (today: one subagent per axis). This skill deliberately pins no count of review subagents, so a change in `code-review` cannot drift away from here.
 
@@ -81,13 +93,13 @@ Every review subagent must be **different** from the implementer and from you. T
 
 **Done when:** you hold every axis report and have kept the axes separate (no merging, no reranking across them).
 
-### 6. Fix loop
+### 7. Fix loop
 
 Enter the loop on a spec gap, any Critical/Important finding, or a confirmed real gap.
 
 - **Rounds 1–3:** resume the original implementer with the open findings verbatim — its context is intact.
 - **Rounds 4–5:** dispatch a fresh implementer on a more capable model — a loop that survives three resumes means the implementer cannot see its own problem.
-- **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only, dispatched as in step 5.
+- **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only, dispatched as in step 6.
 
 Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewers lack — record the ruling, and move on. Never fix findings yourself in the captain session.
 
@@ -95,23 +107,13 @@ Minor findings: record and move on; they never enter the loop.
 
 **Done when:** the review is clean, or every open finding is parked with a recorded ruling at the cap.
 
-### 7. Claim the issue
-
-```pwsh
-gh issue edit <N> --add-assignee @me
-```
-
-That assignment is the claim — it tells other captains the issue is taken. Leave the `ready-for-agent` label in place. (The issue stays in _your_ queue by design; your ordered sequence from step 2 is what stops you re-processing it this run.)
-
-**Done when:** the issue is assigned to `@me`.
-
 ### 8. Next issue
 
 Go to step 3 for the next issue in the ordered queue. When none remain, go to step 9.
 
 ### 9. Final batch review
 
-Dispatch the final review subagents (most capable available model) over the whole batch diff — from the state before the first issue — using the same `code-review`-driven dispatch as step 5, with no count pinned here either. This sweep catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
+Dispatch the final review subagents (most capable available model) over the whole batch diff — from the state before the first issue — using the same `code-review`-driven dispatch as step 6, with no count pinned here either. This sweep catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
 
 **Done when:** the final review is clean, or its residuals are parked with rulings.
 
