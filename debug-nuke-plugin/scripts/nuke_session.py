@@ -209,6 +209,7 @@ def cmd_versions(args):
     installs = find_installs()
     if not installs:
         _emit(u"没有找到 Nuke 安装目录")
+        _emit(u"常见原因：Nuke 装在非默认位置。下一步：用 --nuke-path 指定安装目录。")
         return 1
     for path in installs:
         _emit(u"%s  (%s)" % (path, os.path.basename(resolve_nuke_exe(path))))
@@ -318,6 +319,7 @@ def cmd_list(args):
     root = os.path.abspath(args.root)
     if not os.path.isdir(root):
         _emit(u"没有会话：%s" % root)
+        _emit(u"下一步：用 start 创建一个会话。")
         return 0
     rows = []
     for name in sorted(os.listdir(root)):
@@ -338,6 +340,7 @@ def cmd_list(args):
         rows.append((name, meta.get("nuke_exe", u""), server or {}, status))
     if not rows:
         _emit(u"没有会话：%s" % root)
+        _emit(u"下一步：用 start 创建一个会话。")
         return 0
     for name, nuke_exe, server, status in rows:
         _emit(u"%-42s %-8s port=%-6s pid=%-8s %s" % (

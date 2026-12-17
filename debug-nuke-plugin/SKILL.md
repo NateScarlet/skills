@@ -26,7 +26,7 @@ description: 在 Nuke 里实测插件改动时使用。触发：插件加载失�
        Sort-Object Name -Descending
    ```
 
-   只列出真正含 Nuke 可执行文件的目录（避免选中只有插件残留的目录）。只有一个版本时直接使用；有多个版本时列给用户选，不按版本号猜。
+   只列出真正含 Nuke 可执行文件的目录（插件残留目录没有 Nuke.exe，选中后后续命令都找不到可执行文件）。只有一个版本时直接使用；有多个版本时列给用户选：版本号高不代表与项目兼容，所以不按版本号猜。
 3. **问用户**：以上都没有时停下来问用户要 Nuke 安装目录。
 
 解析成功后写回 `AGENTS.local.md`：已有 `Nuke 路径:` 行就地更新，没有就放进合适的小节（没有合适小节时用 `## 环境`），不新建以 skill 命名的节。
@@ -65,7 +65,7 @@ $NukePython = Join-Path $NukePath 'python.exe'
 
 ## 交互式调试会话
 
-`scripts/nuke_session.py` 启动一个常驻 Nuke，通过 JSON-RPC 2.0（仅 localhost）执行代码，适合反复迭代；最终证据仍用前面的脚本化取证。
+[nuke_session.py](scripts/nuke_session.py) 启动一个常驻 Nuke，通过 JSON-RPC 2.0（仅 localhost）执行代码，适合反复迭代；最终证据仍用前面的脚本化取证。
 
 ```powershell
 $Tool = 'scripts\nuke_session.py'   # 相对本 skill 目录
@@ -174,7 +174,7 @@ def _save():
 
 def _grab():
     try:
-        # 换成被调试的插件入口；非模态构造并 show()，不要走 exec_()
+        # 换成被调试的插件入口；非模态构造并 show()：exec_() 会阻塞，截图代码永远到不了
         from my_plugin import create_panel
         dialog = create_panel()
         dialog.show()
@@ -199,7 +199,7 @@ QtCore.QTimer.singleShot(4000, _grab)
 - 生成了 `plugin.png`：目标 UI 确实显示了，对着截图下结论。
 - 没有图片：失败，先读 `plugin.png.log` 里的 traceback，不从退出码猜原因。
 - 崩溃：`0xc0000374` 是堆损坏，判断依据是截图是否生成加 Windows 事件查看器（应用程序日志，Nuke.exe），不能只看退出码。
-- 旧证据没有价值：每次运行用新的输出文件名或先看时间戳，避免把上一次的截图当成这一次的结果。
+- 旧证据没有价值：每次运行用新的输出文件名，或先核对时间戳，确保截图来自本次运行。
 
 ## 6. 纯逻辑用 Nuke 自带 Python
 
@@ -239,10 +239,12 @@ $env:PYTHONPATH = "${SiteDir};${RepoRoot}\lib\site-packages;${RepoRoot}\lib;${Re
 
 修法：
 
-- 固定命令常驻，从不 `removeItem`；只清理自己管理的动态子菜单。
-- 只在内容签名变化时重建，不要每 tick 无脑重建。
-- 退出 cleanup 中不要对菜单项 `removeItem`：Nuke 退出时菜单可能已经销毁。
-- QTimer 在 GUI 线程创建，回调运行在主线程，回调里重建菜单本身是安全的；但回调仍应只入队，避免在主线程做阻塞式 I/O。
+- ✅ 固定命令常驻，只清理自己管理的动态子菜单。
+- ✅ 只在内容签名变化时重建：每 tick 重建会反复触发菜单摘除/重建，增加堆损坏风险。
+- ✅ 退出 cleanup 时跳过菜单项：Nuke 退出时菜单可能已经销毁，此时 `removeItem` 会崩溃。
+- ❌ 把入口下的子项删光后又对已失效的菜单项 `removeItem`。
+
+QTimer 在 GUI 线程创建，回调运行在主线程，回调里重建菜单本身是安全的；回调仍应只入队，把阻塞式 I/O 留在主线程之外。
 
 ### 右键菜单回调
 
@@ -252,7 +254,7 @@ $env:PYTHONPATH = "${SiteDir};${RepoRoot}\lib\site-packages;${RepoRoot}\lib;${Re
 
 - 图标目录在插件路径里时，传给菜单 API 的是**文件名**而非绝对路径。
 - 48×48 能被 Nuke 加载；16×16 的自绘 PNG 会静默显示成默认图标。
-- 创建入口时就带 icon，不要事后 `setIcon`；只有状态切换图标（如红点）才调 `setIcon`，且只在路径真的变化时调用。
+- 创建入口时就带 icon；只有状态切换图标（如红点）才调 `setIcon`，且只在路径真的变化时调用（事后 `setIcon` 会与其它菜单不一致）。
 
 ### 中文重影
 
