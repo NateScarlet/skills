@@ -4,6 +4,8 @@
 
 Follow the coding and documentation guidelines specified in `CODING_STANDARDS.md`
 
+- **Skill 目录：** 修改 skill 目录下的任何文件前，第一个工具调用必须是读取 `CODING_STANDARDS.md`，然后按其中的规范处理。
+
 ## Agent skills
 
 ### Issue tracker
