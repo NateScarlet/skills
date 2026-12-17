@@ -53,7 +53,9 @@ $NukePython = Join-Path $NukePath 'python.exe'
 |---|---|
 | 插件加载、启动报错 | 真机启动并捕获日志（第 3 节） |
 | 菜单 / 图标 / 面板 / 渲染 | 真机 GUI + 自动截图（第 4 节） |
-| 纯逻辑 / 状态模型 | `$NukePython` 跑 pytest（第 6 节） |
+| 纯逻辑 / 状态模型 | `$NukePython` 跑 pytest，见 [python-testing.md](references/python-testing.md) |
+| 原生 Qt / 菜单故障 | 见 [native-ui-debugging.md](references/native-ui-debugging.md) |
+| 需要常驻 Nuke 反复迭代 | 见 [interactive-session.md](references/interactive-session.md) |
 | 类型 | `pnpx pyright` |
 
 两种快速模式都不能替代真机：
@@ -62,31 +64,6 @@ $NukePython = Join-Path $NukePath 'python.exe'
 - `QT_QPA_PLATFORM=offscreen` 只能验证 QWidget；WebEngine 会因 Windows 输入法（TSF）组件崩溃。
 
 快速模式只用于迭代，最终结论回到真机。
-
-## 交互式调试会话
-
-[nuke_session.py](scripts/nuke_session.py) 启动一个常驻 Nuke，通过 JSON-RPC 2.0（仅 localhost）执行代码，适合反复迭代；最终证据仍用前面的脚本化取证。
-
-```powershell
-$Tool = 'scripts\nuke_session.py'   # 相对本 skill 目录
-$RepoRoot = (Get-Location).Path
-$Session = 'debug-15'
-& $NukePython $Tool versions
-& $NukePython $Tool start --nuke-path 'C:\Program Files\Nuke15.1v5' --name $Session --startup-script (Join-Path $RepoRoot 'setup.py')
-& $NukePython $Tool call $Session --eval 'nuke.NUKE_VERSION_STRING'
-& $NukePython $Tool call $Session --exec 'x = 1'
-& $NukePython $Tool call $Session --run (Join-Path $RepoRoot 'test.py')
-& $NukePython $Tool call $Session --reload my_module
-& $NukePython $Tool call $Session --shot (Join-Path $RepoRoot 'panel.png')
-& $NukePython $Tool repl $Session
-& $NukePython $Tool stop $Session
-```
-
-- 每个会话在 `./.scratch/nuke-session/<会话名>` 下有独立目录、端口（系统分配）和 token，可同时运行多个 Nuke 互不冲突。
-- `start` 返回后 Nuke 常驻；`stop` 请求退出，`stop --force` 在主线程被模态框卡住时强制结束。
-- `--isolate-plugins` 把 HOME/AppData 指到会话目录，不加载用户级插件和配置；默认保留用户环境，需要排除用户级插件干扰时再用。
-- Nuke 10.5 是 Python 2.7，用户级插件里可能有 py2 不兼容的插件（启动报错或卡住主线程），这种情况可加 `--isolate-plugins`。
-- 主线程被卡住时，请求默认 45 秒超时并返回错误，不会拖死整个会话。
 
 ## 3. 真机启动
 
@@ -106,85 +83,7 @@ GUI 进程不会自己结束，启动时交给 harness 的 timeout 兜底；取�
 
 ## 4. 自动截图取证
 
-在取证目录放一个 `menu.py`，写入被调试的插件入口和截图逻辑：
-
-```python
-# -*- coding: UTF-8 -*-
-import io
-import os
-import sys
-import traceback
-
-import nuke
-
-# Nuke 10.5 是 PySide/Qt4（没有 QtWidgets）；Nuke 13.2/14/15 是 PySide2/Qt5
-try:
-    from PySide2 import QtCore, QtGui, QtWidgets
-except ImportError:
-    from PySide import QtCore, QtGui
-    QtWidgets = QtGui
-
-# 取证期间禁用自动保存并忽略恢复提示，避免模态框打断（返回 None 即跳过）
-nuke.addAutoSaveFilter(lambda filename: None)
-nuke.addAutoSaveRestoreFilter(lambda filename: None)
-
-OUT = os.path.join(os.environ["NUKE_SHOT_DIR"], "plugin.png")
-
-
-def _quit(code):
-    # scriptExit() 在脚本被修改时会弹「Save changes…」确认框并卡住，先清标记；
-    # 它也不使用参数作为进程退出码（scriptExit(1) 的进程退出码仍是 0），失败分支用 os._exit
-    if code == 0:
-        nuke.root().setModified(False)
-        nuke.scriptExit()
-    else:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(code)
-
-
-def _finish(message, code):
-    if not isinstance(message, type(u"")):  # Python 2 的 str 需要先解码
-        message = message.decode("utf-8", "replace")
-    with io.open(OUT + ".log", "w", encoding="utf-8") as handle:
-        handle.write(message)
-    _quit(code)
-
-
-def _grab_screen():
-    app = QtWidgets.QApplication.instance()
-    if hasattr(app, "primaryScreen"):  # Qt5
-        # 截整屏，菜单、右键菜单和浮动窗口才在画面里
-        pixmap = app.primaryScreen().grabWindow(0)
-    else:  # Qt4：没有 QScreen，grabWindow 需要窗口句柄
-        pixmap = QtGui.QPixmap.grabWindow(QtGui.QApplication.desktop().winId())
-    if pixmap.isNull():
-        raise RuntimeError("grabWindow returned a null pixmap")
-    if not pixmap.save(OUT):
-        raise RuntimeError("QPixmap.save failed: " + OUT)
-
-
-def _save():
-    try:
-        _grab_screen()
-        _finish("ok", 0)
-    except Exception:
-        _finish(traceback.format_exc(), 1)
-
-
-def _grab():
-    try:
-        # 换成被调试的插件入口；非模态构造并 show()：exec_() 会阻塞，截图代码永远到不了
-        from my_plugin import create_panel
-        dialog = create_panel()
-        dialog.show()
-        QtCore.QTimer.singleShot(3000, _save)
-    except Exception:
-        _finish(traceback.format_exc(), 1)
-
-
-QtCore.QTimer.singleShot(4000, _grab)
-```
+在取证目录放一个 `menu.py`：以 [capture_menu.py](examples/capture_menu.py) 为模板，把 `my_plugin.create_panel` 换成被调试的插件入口。
 
 要点：
 
@@ -200,68 +99,3 @@ QtCore.QTimer.singleShot(4000, _grab)
 - 没有图片：失败，先读 `plugin.png.log` 里的 traceback，不从退出码猜原因。
 - 崩溃：`0xc0000374` 是堆损坏，判断依据是截图是否生成加 Windows 事件查看器（应用程序日志，Nuke.exe），不能只看退出码。
 - 旧证据没有价值：每次运行用新的输出文件名，或先核对时间戳，确保截图来自本次运行。
-
-## 6. 纯逻辑用 Nuke 自带 Python
-
-Nuke 自带 Python 是能 `import nuke` 的解释器；Python 2.7 的 `.venv` 加载不了 `nuke.pyd`，从 Nuke Python 派生 venv 又会在加载 `_nuke` 时 access violation。pytest 用 `pip --target` 装到工作区再注入 `PYTHONPATH`。下面的命令先按第 1 节赋值 `$NukePath` 与 `$NukePython`：
-
-```powershell
-$RepoRoot = (Get-Location).Path
-$SiteDir = Join-Path $RepoRoot '.scratch\nuke-py\site'
-
-# 一次性准备
-& $NukePython -m pip install --target $SiteDir pytest==8.3.5
-
-# 每次运行
-$env:PATH = "${NukePath};" + $env:PATH
-$env:PYTHONPATH = "${SiteDir};${RepoRoot}\lib\site-packages;${RepoRoot}\lib;${RepoRoot}"
-& $NukePython -m pytest -q
-```
-
-`Nuke 10.5` 自带的 Python 2.7 没有 pip，pytest 8 也不支持 2.7，因此这一节不适用于 10.5。
-
-类型检查：`pnpx pyright`，新增文件必须 0 errors，仓库既有基线错误不算。
-
-## 7. 原生层故障
-
-以下问题都出在原生 Qt / 菜单层，单测和 pyright 覆盖不到，必须在真机验证。
-
-### 无 GUI 门控
-
-终端模式 `-t` 下没有 `QApplication`。注册 UI 功能前必须判断 `nuke.GUI`，否则创建 QTimer、图标或菜单会造成堆损坏。
-
-### 菜单生命周期与 0xc0000374
-
-`0xc0000374`（堆损坏）和「菜单消失」的常见根因不是线程问题，而是菜单被清空：
-
-- 把入口下的子项全部删光后，Nuke 会自动摘除整个空子菜单；
-- 随后对已经失效的菜单项 `removeItem` 会破坏原生堆。
-
-修法：
-
-- ✅ 固定命令常驻，只清理自己管理的动态子菜单。
-- ✅ 只在内容签名变化时重建：每 tick 重建会反复触发菜单摘除/重建，增加堆损坏风险。
-- ✅ 退出 cleanup 时跳过菜单项：Nuke 退出时菜单可能已经销毁，此时 `removeItem` 会崩溃。
-- ❌ 把入口下的子项删光后又对已失效的菜单项 `removeItem`。
-
-QTimer 在 GUI 线程创建，回调运行在主线程，回调里重建菜单本身是安全的；回调仍应只入队，把阻塞式 I/O 留在主线程之外。
-
-### 右键菜单回调
-
-回调里同步弹模态输入有风险；用 `QTimer.singleShot(0, ...)` 把打开表单延后到回调返回之后。
-
-### 菜单图标
-
-- 图标目录在插件路径里时，传给菜单 API 的是**文件名**而非绝对路径。
-- 48×48 能被 Nuke 加载；16×16 的自绘 PNG 会静默显示成默认图标。
-- 创建入口时就带 icon；只有状态切换图标（如红点）才调 `setIcon`，且只在路径真的变化时调用（事后 `setIcon` 会与其它菜单不一致）。
-
-### 中文重影
-
-Nuke 内置 Qt 下 `QPushButton` 显示中文会出现重影，换字体、`setFont`、stylesheet 都无效。改用 `QWebEngineView` + 本地 HTML + `QWebChannel` IPC 渲染该面板即可消失；这是本机 IPC，不是服务端。
-
-WebEngine 在 `QT_QPA_PLATFORM=offscreen` 下会因 Windows 输入法（TSF）组件崩溃，只能在真实 GUI 里验证。调试 JS↔Python 双向通信时，可在截图前调用 `dialog._view.page().runJavaScript(...)`。
-
-### pyright 的 TYPE_CHECKING 陷阱
-
-pyright 把 `TYPE_CHECKING` 恒当作 `True`，运行时却是 `False`。只在该块导入、又在运行时使用的值（例如给 `cast()` 当参数的 `Any`）会触发 `NameError`，而 pyright 不报。这类值必须与其它运行时导入同处顶层。
