@@ -69,15 +69,17 @@ $NukePython = Join-Path $NukePath 'python.exe'
 
 ```powershell
 $Tool = 'scripts\nuke_session.py'   # 相对本 skill 目录
+$RepoRoot = (Get-Location).Path
+$Session = 'debug-15'
 & $NukePython $Tool versions
-& $NukePython $Tool start --nuke-path 'C:\Program Files\Nuke15.1v5' --startup-script 'C:\Workspaces\Nuke\.scratch\setup.py'
-& $NukePython $Tool call <会话名> --eval 'nuke.NUKE_VERSION_STRING'
-& $NukePython $Tool call <会话名> --exec 'x = 1'
-& $NukePython $Tool call <会话名> --run 'C:\Workspaces\Nuke\.scratch\test.py'
-& $NukePython $Tool call <会话名> --reload my_module
-& $NukePython $Tool call <会话名> --shot 'C:\Workspaces\Nuke\.scratch\shot\panel.png'
-& $NukePython $Tool repl <会话名>
-& $NukePython $Tool stop <会话名>
+& $NukePython $Tool start --nuke-path 'C:\Program Files\Nuke15.1v5' --name $Session --startup-script (Join-Path $RepoRoot 'setup.py')
+& $NukePython $Tool call $Session --eval 'nuke.NUKE_VERSION_STRING'
+& $NukePython $Tool call $Session --exec 'x = 1'
+& $NukePython $Tool call $Session --run (Join-Path $RepoRoot 'test.py')
+& $NukePython $Tool call $Session --reload my_module
+& $NukePython $Tool call $Session --shot (Join-Path $RepoRoot 'panel.png')
+& $NukePython $Tool repl $Session
+& $NukePython $Tool stop $Session
 ```
 
 - 每个会话在 `./.scratch/nuke-session/<会话名>` 下有独立目录、端口（系统分配）和 token，可同时运行多个 Nuke 互不冲突。
@@ -222,4 +224,42 @@ $env:PYTHONPATH = "${SiteDir};${RepoRoot}\lib\site-packages;${RepoRoot}\lib;${Re
 
 ## 7. 原生层故障
 
-菜单重建 / 空菜单 / `0xc0000374`、图标尺寸与路径、中文重影、pyright 的 `TYPE_CHECKING` 陷阱等原生 Qt 问题，按项目提供的 `nuke-debug` skill 处理；那里的结论已经过真机验证，不重新猜。
+以下问题都出在原生 Qt / 菜单层，单测和 pyright 覆盖不到，必须在真机验证。
+
+### 无 GUI 门控
+
+终端模式 `-t` 下没有 `QApplication`。注册 UI 功能前必须判断 `nuke.GUI`，否则创建 QTimer、图标或菜单会造成堆损坏。
+
+### 菜单生命周期与 0xc0000374
+
+`0xc0000374`（堆损坏）和「菜单消失」的常见根因不是线程问题，而是菜单被清空：
+
+- 把入口下的子项全部删光后，Nuke 会自动摘除整个空子菜单；
+- 随后对已经失效的菜单项 `removeItem` 会破坏原生堆。
+
+修法：
+
+- 固定命令常驻，从不 `removeItem`；只清理自己管理的动态子菜单。
+- 只在内容签名变化时重建，不要每 tick 无脑重建。
+- 退出 cleanup 中不要对菜单项 `removeItem`：Nuke 退出时菜单可能已经销毁。
+- QTimer 在 GUI 线程创建，回调运行在主线程，回调里重建菜单本身是安全的；但回调仍应只入队，避免在主线程做阻塞式 I/O。
+
+### 右键菜单回调
+
+回调里同步弹模态输入有风险；用 `QTimer.singleShot(0, ...)` 把打开表单延后到回调返回之后。
+
+### 菜单图标
+
+- 图标目录在插件路径里时，传给菜单 API 的是**文件名**而非绝对路径。
+- 48×48 能被 Nuke 加载；16×16 的自绘 PNG 会静默显示成默认图标。
+- 创建入口时就带 icon，不要事后 `setIcon`；只有状态切换图标（如红点）才调 `setIcon`，且只在路径真的变化时调用。
+
+### 中文重影
+
+Nuke 内置 Qt 下 `QPushButton` 显示中文会出现重影，换字体、`setFont`、stylesheet 都无效。改用 `QWebEngineView` + 本地 HTML + `QWebChannel` IPC 渲染该面板即可消失；这是本机 IPC，不是服务端。
+
+WebEngine 在 `QT_QPA_PLATFORM=offscreen` 下会因 Windows 输入法（TSF）组件崩溃，只能在真实 GUI 里验证。调试 JS↔Python 双向通信时，可在截图前调用 `dialog._view.page().runJavaScript(...)`。
+
+### pyright 的 TYPE_CHECKING 陷阱
+
+pyright 把 `TYPE_CHECKING` 恒当作 `True`，运行时却是 `False`。只在该块导入、又在运行时使用的值（例如给 `cast()` 当参数的 `Any`）会触发 `NameError`，而 pyright 不报。这类值必须与其它运行时导入同处顶层。
