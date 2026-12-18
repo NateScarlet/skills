@@ -1,6 +1,6 @@
 # 纯逻辑测试：用 Nuke 自带 Python
 
-Nuke 自带 Python 是能 `import nuke` 的解释器；Python 2.7 的 `.venv` 加载不了 `nuke.pyd`，从 Nuke Python 派生 venv 又会在加载 `_nuke` 时 access violation。pytest 用 `pip --target` 装到工作区再注入 `PYTHONPATH`。
+Nuke 自带 Python 是能 `import nuke` 的解释器；Python 2.7 只能加载自带 Python 也是 2.7 的 Nuke 版本的 `nuke.pyd`（以目标 Nuke 实际自带的版本为准：多个老版本是 2.7，Nuke 11 起是 Python 3），且解释器 ABI 必须与该 Nuke 自带的 2.7.x 一致（系统 Python 2.7.18 加载 Nuke10.5 的会 access violation）。同 ABI 的 `.venv` 只要 PATH 含 Nuke 目录、`nuke.pyd` 在 `sys.path` 中就能加载；从 Nuke Python 派生 venv 又会在加载 `_nuke` 时 access violation。pytest 用 `pip --target` 装到工作区再注入 `PYTHONPATH`。
 
 下面的命令先按 SKILL.md 第 1 节赋值 `$NukePath` 与 `$NukePython`：
 
