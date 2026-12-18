@@ -10,6 +10,8 @@ You are the **captain**. You do not implement and you do not review — you disp
 
 **Why subagents:** each subagent gets a fresh, isolated context built exactly for its task and never inherits your session history. Implementers stay focused; your own context stays free for coordination. Reviewers are always _different_ subagents than the implementer, dispatched by you, so review never inherits the implementer's blind spots — and the implementer reviewing itself, or spawning its own reviewers, never satisfies the gate.
 
+**Dispatch from the outermost layer.** Use the subagent (or background-task) tool exposed at the top of the session. In an ACP session, that is the host-provided tool over MCP rather than the harness's native one; a session that is itself a subagent asks the main session to dispatch for it and relay the result, instead of going one level deeper. Inner subagents can be invisible to the user, so their work and reports may never reach the person watching the run.
+
 **Core principle:** fresh implementer per issue + a separate review per issue (as many subagents as `code-review` requires) + one batch-wide final review.
 
 **Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account (`@me`). Issues assigned to anyone else are not yours — skip them.
