@@ -26,6 +26,7 @@ pnpx skills add NateScarlet/skills
 | `edit-outside-workspace` | 安全地修改当前 workspace 之外的文件：先复制到 `.scratch`，再用 deploy 脚本部署，原文件备份到 `.trash`。 |
 | `errors-to-issues` | 检查应用近期报错，把根因明确或缺少可观测性的问题整理成带 agent brief 的 `ready-for-agent` issue。 |
 | `git-rebase` | 把当前分支 rebase 到目标分支、解决冲突或完成进行中的 rebase，支持 autosquash 和自定义 todo 列表。 |
+| `spec-review` | 审查 spec 中是否有用户未要求的约束或容错、是否把推理写成了用户决定，并把需要用户决定的事项按【新增约束】【移除功能】【添加降级】【添加容错】单独总结。 |
 | `sqlite-migration` | 新增、修改或版本化 SQLite 数据库结构，编写迁移脚本。 |
 
 ## DSH 技能

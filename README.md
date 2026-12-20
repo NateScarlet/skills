@@ -26,6 +26,7 @@ pnpx skills add NateScarlet/skills
 | `edit-outside-workspace` | Edits files outside the current workspace safely by cloning them into `.scratch`, then deploying changes with backups kept in `.trash`. |
 | `errors-to-issues` | Reviews recent application errors and files `ready-for-agent` issues with agent briefs for problems whose root cause is clear or whose observability is missing. |
 | `git-rebase` | Rebases the current branch onto a target, resolves conflicts, or completes an in-progress rebase, with autosquash and todo-list support. |
+| `spec-review` | Reviews a spec for constraints or fault tolerance the user never asked for, and for reasoning presented as the user's decisions; summarizes every item needing a decision with explicit type markers. |
 | `sqlite-migration` | Adds, modifies, or versions a SQLite schema with migration scripts. |
 
 ## DSH skills
