@@ -13,6 +13,7 @@ Use when the issue is filed against a repository you own or maintain yourself, s
 ## Create the issue
 
 - Draft the title and body first, then write the body to a file and pass it by file rather than escaping multi-line text on the command line.
+- Run the `spec-review` skill against the drafted issue and act on its report before publishing.
 - Publish the issue to the issue tracker, following the tracker config for how an issue is created.
 - Every issue and comment published during this skill starts with the AI disclosure the `triage` skill requires.
 
