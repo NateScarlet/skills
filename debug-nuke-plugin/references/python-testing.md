@@ -13,9 +13,11 @@ $SiteDir = Join-Path $RepoRoot '.scratch\nuke-py\site'
 
 # 每次运行
 $env:PATH = "${NukePath};" + $env:PATH
-$env:PYTHONPATH = "${SiteDir};${RepoRoot}\lib\site-packages;${RepoRoot}\lib;${RepoRoot}"
+$env:PYTHONPATH = "${SiteDir};${RepoRoot}"
 & $NukePython -m pytest -q
 ```
+
+仓库有额外导入目录（vendored 依赖、`src` 布局等）时，按仓库自身的文档把它们追加进 `PYTHONPATH`，不要假设固定的目录布局。
 
 `Nuke 10.5` 自带的 Python 2.7 没有 pip，pytest 8 也不支持 2.7，因此上面的 pytest 流程不适用于 10.5；这类版本改用仓库自己的测试方式或升级 Nuke 版本验证。
 
