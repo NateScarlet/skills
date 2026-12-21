@@ -97,13 +97,15 @@ Every review subagent must be **different** from the implementer and from you. T
 
 ### 7. Fix loop
 
-Enter the loop on a spec gap, any Critical/Important finding, or a confirmed real gap.
+Enter the loop on a spec gap, any Critical/Important finding, or a confirmed real gap. A spec gap is the code missing what the issue requires; a finding that wants a requirement the issue does not state is a spec change.
+
+**You have no authority over constraints.** Never add or modify one, however convincing the review is. `git stash` any uncommitted work, remove `ready-for-agent`, add `needs-info`, and comment (with the disclaimer) naming the proposed constraint and the finding that raised it; then move to the next issue. Why: a constraint adopted mid-loop gets implemented and re-reviewed for rounds, then reworked in full once it turns out nobody ever asked for it.
 
 - **Rounds 1–3:** resume the original implementer with the open findings verbatim — its context is intact.
-- **Rounds 4–5:** dispatch a fresh implementer on a more capable model — a loop that survives three resumes means the implementer cannot see its own problem.
+- **Rounds 4–5:** dispatch a fresh implementer — a loop that survives three resumes means the implementer cannot see its own problem.
 - **Every round:** fix, re-run the tests covering the amended code, append to the report, commit the fix (`git commit --fixup <hash>`), then a **scoped re-review** of the fix diff only, dispatched as in step 6.
 
-Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewers lack — record the ruling, and move on. Never fix findings yourself in the captain session.
+Five rounds max. At the cap, adjudicate each open finding yourself — you hold the cross-issue context the reviewers lack — record the ruling, and move on. Adjudication rules a finding in or out against the spec as written; it never amends the spec. Never fix findings yourself in the captain session.
 
 Minor findings: record and move on; they never enter the loop.
 
@@ -115,7 +117,7 @@ Go to step 3 for the next issue in the ordered queue. When none remain, go to st
 
 ### 9. Final batch review
 
-Dispatch the final review subagents (most capable available model) over the whole batch diff — from the state before the first issue — using the same `code-review`-driven dispatch as step 6, with no count pinned here either. This sweep catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
+Dispatch the final review subagents over the whole batch diff — from the state before the first issue — using the same `code-review`-driven dispatch as step 6, with no count pinned here either. This sweep catches cross-issue errors no single per-issue review could see. Fix its findings with **one** fix subagent (not one per finding) plus **one** scoped re-review; adjudicate residuals with recorded rulings.
 
 **Done when:** the final review is clean, or its residuals are parked with rulings.
 
@@ -163,4 +165,5 @@ Commit per issue (message ends in `Closes #<N>`). **Do not push. Do not rebase o
 | "The implementer already reviewed its own diff"             | Self-review is not a review gate. Subagents go through you, so the reviewers must still be dispatched. |
 | "One more round will converge"                              | Past the cap, rounds don't converge — the failure is structural. Adjudicate and move on.               |
 | "This finding is obviously wrong, I'll drop it"             | You adjudicate only at the cap, and every ruling is recorded. Silent discards are forbidden.           |
+| "The review is right, this constraint belongs in the spec"   | Constraints are the author's. Stash and flag `needs-info`; a captain-invented requirement gets reworked. |
 | "The fix was small, skip the re-review"                     | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review.                   |
