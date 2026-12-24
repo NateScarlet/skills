@@ -19,7 +19,7 @@ Use when the issue is filed against a repository you own or maintain yourself, s
 
 ## Triage it
 
-Read `~/.agents/skills/triage/SKILL.md` and follow its process on the newly created issue, with these overrides:
+Read `~/.agents/skills/triage/SKILL.md` (直接访问文件系统，/triage不支持模型通过skill工具调用) and follow its process on the newly created issue, with these overrides:
 
 - Skip only the verification of the reported problem — whether the problem the user claims is real and already familiar. Because the reporter is the maintainer, there is no outside claim to validate. This does **not** skip the verification needed to solve the problem: checking whether the fix approach is feasible, and any other verification required to actually resolve the issue, still applies.
 - Never apply `needs-info` — it is not a valid state for your own issues.
