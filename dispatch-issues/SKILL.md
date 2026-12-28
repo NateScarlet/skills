@@ -14,23 +14,17 @@ You are the **captain**. You do not implement and you do not review — you disp
 
 **Core principle:** fresh implementer per issue + a separate review per issue (as many subagents as `code-review` requires) + one batch-wide final review.
 
-**Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account (`@me`). Issues assigned to anyone else are not yours — skip them.
+**Tracker:** Use the issue tracker configured by the project, and perform every read and write below through the operations its configuration defines. This skill names only the operations the captain needs — list, read, claim by assignment, comment, relabel, close — not how to reach the tracker.
 
-**Claim marker:** claiming an issue = assigning it to `@me`. Claim **before** starting the work, never after finishing it. The `ready-for-agent` label stays on, so a claimed issue remains in the queue — that is what lets an interrupted run resume. A claim tells _other_ captains the issue is taken.
+**Queue definition:** open issues labelled `ready-for-agent` that are either unassigned or assigned to the current account. Issues assigned to anyone else are not yours — skip them.
+
+**Claim marker:** claiming an issue = assigning it to the current account. Claim **before** starting the work, never after finishing it. The `ready-for-agent` label stays on, so a claimed issue remains in the queue — that is what lets an interrupted run resume. A claim tells _other_ captains the issue is taken.
 
 ## Steps
 
 ### 1. Assemble the queue
 
 Fetch **all** open issues that are labelled `ready-for-agent` and either unassigned or assigned to you — not one.
-
-```pwsh
-$me = gh api user --jq .login
-gh issue list --state open --label ready-for-agent --limit 200 `
-  --json number,title,body,comments,assignees |
-  ConvertFrom-Json |
-  Where-Object { $_.assignees.Count -eq 0 -or ($_.assignees.login -contains $me) }
-```
 
 If the list is empty, exit.
 
@@ -50,7 +44,7 @@ Order the issues yourself, best-drain-first:
 
 Read the full body and comments. The body is the spec; comments are advisory.
 
-Before dispatching, check the current unpushed state (`git log --oneline @{u}..HEAD`, or `git log` if there is no upstream): if a commit for this issue already exists there, the work is done — move on. The commit message carries the `Closes #<N>`, so the log tells you whether this issue was already handled.
+Before dispatching, check the current unpushed state (`git log --oneline @{u}..HEAD`, or `git log` if there is no upstream): if a commit for this issue already exists there, the work is done — move on. The commit message closes the issue through the project's tracker convention, so the log tells you whether this issue was already handled.
 
 - **Unclear?** Remove `ready-for-agent`, add `needs-info`, comment (with the disclaimer below) stating what's missing, advance. Removing the label here is a state change — the issue is no longer ready — not the dequeue signal (that is the assignment). Do not ask the user — asking stalls the whole queue on one issue.
 - **Blocked?** Skip, leave unassigned, advance. (It re-enters the queue on a later run once its blocker is done.)
@@ -60,15 +54,11 @@ Before dispatching, check the current unpushed state (`git log --oneline @{u}..H
 
 ### 4. Claim the issue
 
-```pwsh
-gh issue edit <N> --add-assignee @me
-```
-
-That assignment is the claim, and it happens **before** any work starts. Leave the `ready-for-agent` label in place. (The issue stays in _your_ queue by design; your ordered sequence from step 2 is what stops you re-processing it this run.)
+Claim the issue by assigning it to the current account through the tracker's assignment operation from the project's tracker configuration. That assignment is the claim, and it happens **before** any work starts. Leave the `ready-for-agent` label in place. (The issue stays in _your_ queue by design; your ordered sequence from step 2 is what stops you re-processing it this run.)
 
 Do not defer the claim until the work is done: an unassigned issue looks free, so a captain that assigns only at the end leaves the entire implement-and-review window open for someone else to work on the same issue in parallel.
 
-**Done when:** the issue is assigned to `@me`.
+**Done when:** the issue is assigned to the current account.
 
 ### 5. Dispatch the implementer
 
@@ -79,7 +69,7 @@ Build the subagent's prompt fresh — it must not inherit your history. Give it:
 - the project's verification command
 - the report contract
 
-The implementer implements exactly what the issue specifies, writes tests, runs the verification command, checks its work against the issue's acceptance criteria, commits with a conventional message ending in `Closes #<N>`, and reports back: what it did, tests + results, files changed, commits, concerns.
+The implementer implements exactly what the issue specifies, writes tests, runs the verification command, checks its work against the issue's acceptance criteria, commits with a conventional message that closes the issue through the project's tracker convention, and reports back: what it did, tests + results, files changed, commits, concerns.
 
 **Subagents go through you, never through the implementer.** The implementer neither dispatches its own subagents (no helpers, no reviewer) nor reviews its own diff. If the implementer thinks a review or a helper is warranted, it says so in its report and _you_ dispatch it. A self-conducted review or a worker-spawned review is a defect to flag, not rigor: "the implementer reviewed it" is not a review gate, and the diff stays unreviewed until _your_ separate reviewers see it.
 
@@ -146,7 +136,7 @@ Follow it with the content in plain text.
 
 ## Git
 
-Commit per issue (message ends in `Closes #<N>`). **Do not push. Do not rebase or reset.** Leave the history for the user to handle.
+Commit per issue, with the message closing the issue through the project's tracker convention. **Do not push. Do not rebase or reset.** Leave the history for the user to handle.
 
 ## Pitfalls
 
