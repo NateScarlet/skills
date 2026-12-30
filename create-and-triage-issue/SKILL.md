@@ -13,7 +13,7 @@ Use when the issue is filed against a repository you own or maintain yourself, s
 ## Create the issue
 
 - Draft the title and body first, then write the body to a file and pass it by file rather than escaping multi-line text on the command line.
-- Run the `spec-review` skill against the drafted issue and act on its report before publishing.
+- Run the `spec-review` skill against the drafted issue title and body and act on its report before publishing.
 - Publish the issue to the issue tracker, following the tracker config for how an issue is created.
 - Every issue and comment published during this skill starts with the AI disclosure the `triage` skill requires.
 
@@ -24,6 +24,7 @@ Read `~/.agents/skills/triage/SKILL.md` (直接访问文件系统，/triage不�
 - Skip only the verification of the reported problem — whether the problem the user claims is real and already familiar. Because the reporter is the maintainer, there is no outside claim to validate. This does **not** skip the verification needed to solve the problem: checking whether the fix approach is feasible, and any other verification required to actually resolve the issue, still applies.
 - Never apply `needs-info` — it is not a valid state for your own issues.
 - Wherever the `triage` flow would ask the reporter for more information, ask the user directly in this session instead, then continue from the answer. The grilling step still applies, and its questions go to the user.
+- Run the `spec-review` skill against the drafted agent brief and act on its report before posting it.
 - When posting an agent brief, keep the template's fixed parts in the template's original language (English), and write all content you fill in in the same language as the issue body.
 
 Finish with the issue in exactly one of `ready-for-agent`, `ready-for-human`, or `wontfix`, and `needs-triage` removed.
