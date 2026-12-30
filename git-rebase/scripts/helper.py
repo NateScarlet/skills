@@ -524,6 +524,24 @@ def cmd_sequence_editor(todo_file: str) -> None:
     # Map commit hashes to their original lines
     line_map: dict[str, str] = {}
     unmatched_lines: list[str] = []
+    original_commit_lines: list[str] = []
+    covered_keys: set[str] = set()
+    uncovered_commit_lines: list[str] = []
+    matched_lines_by_key: dict[str, list[str]] = {}
+    commit_actions = {
+        "pick",
+        "p",
+        "reword",
+        "r",
+        "edit",
+        "e",
+        "squash",
+        "s",
+        "fixup",
+        "f",
+        "drop",
+        "d",
+    }
 
     for line in lines:
         if line.startswith("#") or not line.strip():
@@ -531,7 +549,8 @@ def cmd_sequence_editor(todo_file: str) -> None:
             continue
 
         parts = line.split()
-        if len(parts) >= 2:
+        if len(parts) >= 2 and parts[0] in commit_actions:
+            original_commit_lines.append(line)
             commit_hash = parts[1]
             matched_key = None
             for h in actions.keys():
@@ -539,11 +558,43 @@ def cmd_sequence_editor(todo_file: str) -> None:
                     matched_key = h
                     break
             if matched_key:
-                line_map[matched_key] = line
+                matched_lines_by_key.setdefault(matched_key, []).append(line)
+                covered_keys.add(matched_key)
+                if len(matched_lines_by_key[matched_key]) == 1:
+                    line_map[matched_key] = line
             else:
-                unmatched_lines.append(line)
+                uncovered_commit_lines.append(line)
         else:
             unmatched_lines.append(line)
+
+    unmatched_action_keys = [h for h in actions.keys() if h not in covered_keys]
+    ambiguous_action_keys = [
+        h for h, matched in matched_lines_by_key.items() if len(matched) != 1
+    ]
+    if unmatched_action_keys or uncovered_commit_lines or ambiguous_action_keys:
+        print(
+            "Error: explicit todo actions must fully match the original rebase todo commits.",
+            file=sys.stderr,
+        )
+        if unmatched_action_keys:
+            print("Unmatched requested actions (no matching commit in original todo):", file=sys.stderr)
+            for h in unmatched_action_keys:
+                print(f"  - {h}:{actions[h]}", file=sys.stderr)
+        if ambiguous_action_keys:
+            print("Ambiguous requested actions (matched multiple original todo commits):", file=sys.stderr)
+            for h in ambiguous_action_keys:
+                print(f"  - {h}:{actions[h]}", file=sys.stderr)
+                for line in matched_lines_by_key[h]:
+                    print(f"    matches: {line.rstrip()}", file=sys.stderr)
+        if uncovered_commit_lines:
+            print("Uncovered original todo commits (no requested action):", file=sys.stderr)
+            for line in uncovered_commit_lines:
+                print(f"  - {line.rstrip()}", file=sys.stderr)
+        if original_commit_lines:
+            print("Original rebase todo commits:", file=sys.stderr)
+            for line in original_commit_lines:
+                print(f"  - {line.rstrip()}", file=sys.stderr)
+        sys.exit(1)
 
     # Build new todo lines in the order specified by the user's actions
     new_lines: list[str] = []
@@ -554,7 +605,7 @@ def cmd_sequence_editor(todo_file: str) -> None:
             parts[0] = act
             new_lines.append(" ".join(parts) + "\n")
 
-    # Append any unmatched lines (e.g. comments or unspecified commits)
+    # Append any unmatched lines (e.g. comments)
     new_lines.extend(unmatched_lines)
 
     with open(todo_file, "w", encoding="utf-8") as f:
