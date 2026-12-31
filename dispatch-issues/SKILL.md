@@ -89,7 +89,7 @@ Every review subagent must be **different** from the implementer and from you. T
 
 Enter the loop on a spec gap, any Critical/Important finding, or a confirmed real gap. A spec gap is the code missing what the issue requires; a finding that wants a requirement the issue does not state is a spec change.
 
-**You have no authority over constraints.** Never add or modify one, however convincing the review is. `git stash` any uncommitted work, remove `ready-for-agent`, add `needs-info`, and comment (with the disclaimer) naming the proposed constraint and the finding that raised it; then move to the next issue. Why: a constraint adopted mid-loop gets implemented and re-reviewed for rounds, then reworked in full once it turns out nobody ever asked for it.
+**You have no authority over constraints.** Never add or modify one, however convincing the review is. Stash all work for this issue — including any commits already made for it, not only uncommitted changes — remove `ready-for-agent`, add `needs-info`, and comment (with the disclaimer) naming the proposed constraint and the finding that raised it; then move to the next issue. Why: leaving any of the issue's work on the branch would carry a rejected requirement into later issues, and a constraint adopted mid-loop gets implemented and re-reviewed for rounds, then reworked in full once it turns out nobody ever asked for it.
 
 - **Rounds 1–3:** resume the original implementer with the open findings verbatim — its context is intact.
 - **Rounds 4–5:** dispatch a fresh implementer — a loop that survives three resumes means the implementer cannot see its own problem.
@@ -136,7 +136,7 @@ Follow it with the content in plain text.
 
 ## Git
 
-Commit per issue, with the message closing the issue through the project's tracker convention. **Do not push. Do not rebase or reset.** Leave the history for the user to handle.
+Commit per issue, with the message closing the issue through the project's tracker convention. **Do not push. Do not rebase. Do not reset** except to return the branch to its pre-issue state when stashing all work for an issue under step 7, and never touch work belonging to another issue. Leave the history for the user to handle.
 
 ## Pitfalls
 
@@ -155,5 +155,5 @@ Commit per issue, with the message closing the issue through the project's track
 | "The implementer already reviewed its own diff"             | Self-review is not a review gate. Subagents go through you, so the reviewers must still be dispatched. |
 | "One more round will converge"                              | Past the cap, rounds don't converge — the failure is structural. Adjudicate and move on.               |
 | "This finding is obviously wrong, I'll drop it"             | You adjudicate only at the cap, and every ruling is recorded. Silent discards are forbidden.           |
-| "The review is right, this constraint belongs in the spec"   | Constraints are the author's. Stash and flag `needs-info`; a captain-invented requirement gets reworked. |
+| "The review is right, this constraint belongs in the spec"   | Constraints are the author's. Stash every bit of the issue's work, commits included, and flag `needs-info`; a captain-invented requirement gets reworked. |
 | "The fix was small, skip the re-review"                     | Unreviewed fixes are how regressions land. Every round ends with a scoped re-review.                   |
