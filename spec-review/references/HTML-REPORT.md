@@ -12,6 +12,7 @@ Only generate this report when there are items that need user confirmation. If t
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
     <title>Spec Review 报告 - {{target}}</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style type="text/tailwindcss">
@@ -21,7 +22,7 @@ Only generate this report when there are items that need user confirmation. If t
       }
     </style>
   </head>
-  <body class="bg-stone-50 text-slate-900 font-sans antialiased">
+  <body class="bg-slate-950 text-slate-100 font-sans antialiased selection:bg-sky-500/30 selection:text-sky-100">
     <main class="max-w-5xl mx-auto px-6 py-10 space-y-8">
       <!-- header -->
       <!-- summary -->
@@ -84,8 +85,8 @@ Two or three small blocks/lists:
 
 ## Style
 
-- Lean editorial, not dashboard-noise. Generous whitespace, clear type scale, quiet borders.
-- Color sparingly: slate/stone base, one accent for focus, amber for confirmation, red only when needed.
+- Dark editorial, not dashboard-noise. Dark slate canvas (`bg-slate-950`), elevated cards (`bg-slate-900/60`), quiet borders (`border-slate-800`), primary text (`text-slate-100`), secondary text (`text-slate-400`).
+- Color sparingly: one accent for focus (`sky-400`, e.g. quote block and section labels), amber (`amber-400`) for confirmation, red (`red-400`) only when needed.
 - Use `text-xs uppercase tracking-wider` for small section labels.
 - Keep the page static and printable.
 - Prefer bullets and short fields over paragraphs. If a sentence can be a bullet, make it a bullet.
