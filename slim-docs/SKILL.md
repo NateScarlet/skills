@@ -23,7 +23,7 @@ Decide placement by audience and change reason before editing.
 | Content | Where it goes | Why |
 | --- | --- | --- |
 | What the project is, who it is for, how to start/use it | `README.md` (or `README.*.md`) | README is user-facing. |
-| Repo map for coding assistants: where to look, which doc/skill owns which task | `AGENTS.md` | AGENTS is an assistant-facing router, not a feature encyclopedia. |
+| Repo map for coding assistants: main features and where to look for each, which doc/skill owns which task | `AGENTS.md` | AGENTS is an assistant-facing router for locating features and tasks. |
 | Specific repeatable operations (review, release, debug, migration, etc.) | Project skill under the project's skills directory | Operations belong in executable instructions loaded on demand, not in AGENTS. |
 | Details both assistants and human developers may need (architecture notes, runbooks, issue workflow, domain docs) | `docs/` | Shared reference stays discoverable without bloating AGENTS. |
 | Rules both assistants and human developers must follow | `CODING_STANDARDS.md` or `CONTRIBUTING.md` | Shared constraints need one canonical home independent of assistant routing. |
@@ -68,12 +68,13 @@ Keep implementation details out of README (internal module layout, algorithm not
 AGENTS must help an assistant find the right instruction quickly:
 
 - Project-specific constraints and pointers.
+- A brief list of the project's main features as navigation pointers: for each feature, give its name, optionally a short description of what it does, and point to the doc, skill, or code area that owns its details. Include this list so a new session recognizes which feature the user means instead of exploring from scratch or mistaking it for another project. Put detailed behavior, flows, and internal modules in the owning target.
 - Which doc/skill to read for which task.
 - Minimal repo facts needed to route work.
 
 Keep out of AGENTS:
 
-- Feature-by-feature implementation details.
+- Feature implementation details.
 - Full command runbooks that belong in a skill.
 - Long background that both humans and assistants need (move to `docs/`).
 - Shared human+assistant rules duplicated from `CODING_STANDARDS.md` / `CONTRIBUTING.md` (link instead).
@@ -100,7 +101,7 @@ After slimming, update `AGENTS.md` so it records where each kind of document bel
 The convention should cover at least:
 
 - README = user-facing overview/usage, no implementation details.
-- AGENTS = assistant routing + project-specific constraints, no feature implementation catalog.
+- AGENTS = assistant routing + project-specific constraints + a brief list of main features as navigation pointers (no detailed implementation).
 - Project skills = repeatable procedures/operations.
 - `docs/` = shared reference for humans and assistants.
 - `CODING_STANDARDS.md` / `CONTRIBUTING.md` = shared rules for humans and assistants.
@@ -112,14 +113,14 @@ Keep the convention short (a small table or bullet list) and place it near the t
 - Every moved section has a reachable pointer.
 - No critical rule is only implied by a filename; pointers state what the target contains.
 - README contains no internal-only implementation detail.
-- AGENTS contains no feature implementation catalog and no duplicated shared-rule text.
+- AGENTS lists the main features as brief navigation pointers and contains no detailed implementation or duplicated shared-rule text.
 - Shared rules have exactly one canonical home.
 - Links resolve (relative paths, correct filenames).
 
 ## Guardrails
 
 - Do not delete information just because it is long; move it to the right place. Reason: slimming is about routing and audience fit, not information loss.
-- Do not turn AGENTS into a second README or a changelog. Reason: assistants pay context cost for every line loaded from AGENTS.
+- Keep AGENTS to navigation pointers instead of a second README or changelog. Reason: assistants pay context cost for every line loaded from AGENTS. ✅ List each main feature by name and a short pointer to where its details live. ❌ Paste detailed behavior, flows, or long descriptions into AGENTS.
 - Do not leave "see here" pointers without describing the target. Reason: unnamed pointers force readers to open files blindly and recreate context bloat.
 - Do not invent project facts while rewriting. Reason: a slim wrong doc is worse than a verbose correct one; preserve meaning and mark unknowns for the user.
 - Do not split into many tiny files with overlapping names. Reason: fragmentation makes navigation harder than the original bloat.
@@ -132,3 +133,4 @@ Keep the convention short (a small table or bullet list) and place it near the t
 - Shared human+assistant rules are in `CODING_STANDARDS.md` or `CONTRIBUTING.md`.
 - Repeatable operations are extracted to project skills when applicable.
 - `AGENTS.md` contains a doc-placement convention that prevents re-bloating.
+- `AGENTS.md` lists the project's main features as brief navigation pointers.
